@@ -1,0 +1,9 @@
+# Google style with 4-space indents, 120 columns and short if/else kept on one line.
+BasedOnStyle: Google
+Standard: Latest
+IndentWidth: 4
+AccessModifierOffset: -4
+ColumnLimit: 120
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortCaseLabelsOnASingleLine: true
+DerivePointerAlignment: false

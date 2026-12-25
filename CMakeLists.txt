@@ -1,0 +1,23 @@
+cmake_minimum_required(VERSION 3.25)
+project(njson LANGUAGES CXX)
+
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
+  message(FATAL_ERROR "njson needs GCC 16 or later for C++26 reflection, found ${CMAKE_CXX_COMPILER_VERSION}. "
+                      "Select another compiler with -DCMAKE_CXX_COMPILER=g++-16")
+endif()
+
+# Header-only: linking to njson::njson sets the include path and the compiler flags.
+add_library(njson INTERFACE)
+add_library(njson::njson ALIAS njson)
+target_include_directories(njson INTERFACE include)
+# -std is passed directly because older CMake versions do not know cxx_std_26 for GCC.
+target_compile_options(njson INTERFACE -std=c++26 -freflection)
+
+option(NJSON_BUILD_TESTS "Build the njson tests" ${PROJECT_IS_TOP_LEVEL})
+if(NJSON_BUILD_TESTS)
+  enable_testing()
+  add_executable(njson_test tests/njson_test.cpp)
+  target_link_libraries(njson_test PRIVATE njson::njson)
+  target_compile_options(njson_test PRIVATE -Wall -Wextra)
+  add_test(NAME njson_test COMMAND njson_test)
+endif()

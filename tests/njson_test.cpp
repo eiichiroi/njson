@@ -1,0 +1,329 @@
+// Tests for njson.hpp. Build and run:
+//   g++ -std=c++26 -freflection -Wall -Wextra -Iinclude tests/njson_test.cpp -o njson_test && ./njson_test
+#include "njson.hpp"
+
+#include <print>
+
+namespace {
+
+int checks = 0;
+int failures = 0;
+
+#define CHECK(...)                                                    \
+    do {                                                              \
+        ++checks;                                                     \
+        if (!(__VA_ARGS__)) {                                         \
+            ++failures;                                               \
+            std::println("FAIL line {}: {}", __LINE__, #__VA_ARGS__); \
+        }                                                             \
+    } while (false)
+
+using njson::Json;
+using njson::JsonArray;
+using njson::JsonObject;
+
+bool accepts(std::string_view text) { return njson::parse(text).has_value(); }
+bool rejects(std::string_view text) { return !accepts(text); }
+std::string roundtrip(std::string_view text) {
+    auto j = njson::parse(text);
+    return j ? j->dump() : "error: " + j.error().message;
+}
+bool fails_at(std::string_view text, std::size_t line, std::size_t column) {
+    auto j = njson::parse(text);
+    if (j) return false;
+    if (j.error().line == line && j.error().column == column && !j.error().message.empty()) return true;
+    std::println("   actual position {}:{} {}", j.error().line, j.error().column, j.error().message);
+    return false;
+}
+
+// ── DOM ──
+void test_dom() {
+    const Json j = *njson::parse(R"({"a":{"b":"hello"},"list":[10,20],"t":true,"x":2.5})");
+    CHECK(j["a"]["b"].as_string() == "hello");
+    CHECK(j["list"][1].as_int() == 20);
+    CHECK(j["t"].as_bool());
+    CHECK(j["x"].as_double() == 2.5);
+    CHECK(j["list"][0].as_double() == 10.0);
+
+    // Following missing keys, missing indexes or wrong types gives null
+    CHECK(j["none"].is_null());
+    CHECK(j["none"]["b"]["c"].as_string() == "");
+    CHECK(j["list"][2].is_null());
+    CHECK(j["list"][-1].is_null());
+    CHECK(j["list"]["key"].is_null());
+    CHECK(j["a"][0].is_null());
+    CHECK(j["t"]["x"][3].is_null());
+    CHECK(j["a"].as_int() == 0 && !j["a"].as_bool() && j["a"].as_array().empty());
+
+    // Building and modifying
+    Json built = JsonObject{{"n", nullptr}, {"b", false}, {"i", -5}, {"s", "x"}, {"l", JsonArray{1, "two"}}};
+    CHECK(built.dump() == R"({"n":null,"b":false,"i":-5,"s":"x","l":[1,"two"]})");
+    built.get_if<JsonObject>()->set("i", 6);
+    CHECK(built["i"] == 6);
+    CHECK(built.get_if<JsonArray>() == nullptr);
+}
+
+void test_object() {
+    CHECK(roundtrip(R"({"z":1,"a":2,"m":3})") == R"({"z":1,"a":2,"m":3})");
+    CHECK((*njson::parse(R"({"k":1,"other":0,"k":2})"))["k"].as_int() == 2);
+
+    struct K {
+        int k;
+    };
+    CHECK(njson::parse_as<K>(R"({"k":1,"k":2})")->k == 2);
+    CHECK(njson::parse_as<std::map<std::string, int>>(R"({"k":1,"k":2})")->at("k") == 2);
+
+    JsonObject o;
+    o.set("b", 1);
+    o.set("a", 2);
+    o.set("b", 3);
+    CHECK(Json(o).dump() == R"({"b":3,"a":2})");
+    CHECK(o.find("zz") == nullptr);
+}
+
+// ── RFC 8259 ──
+void test_strings() {
+    CHECK(njson::parse(R"("\u20ac\u00e9\u0041")")->as_string() == "€éA");
+    CHECK(njson::parse(R"("\uD83D\uDE00")")->as_string() == "😀");
+    CHECK(njson::parse(R"("\ud800\udc00")")->as_string() == "\U00010000");
+    CHECK(njson::parse(R"("\uDBFF\uDFFF")")->as_string() == "\U0010FFFF");
+    CHECK(njson::parse(R"("\"\\\/\b\f\n\r\t")")->as_string() == "\"\\/\b\f\n\r\t");
+    CHECK(njson::parse(R"("a\u0000b")")->as_string() == std::string("a\0b", 3));
+    CHECK(rejects(R"("\uD83D")"));
+    CHECK(rejects(R"("\uD83Dx")"));
+    CHECK(rejects(R"("\uD83D\n")"));
+    CHECK(rejects(R"("\uD83D\u0041")"));
+    CHECK(rejects(R"("\uDE00")"));
+    CHECK(rejects(R"("\u12")"));
+    CHECK(rejects(R"("\u12G4")"));
+    CHECK(rejects(R"("\u-123")"));
+    CHECK(rejects(R"("\u+123")"));
+    CHECK(rejects("\"\\u12"));
+    CHECK(rejects(R"("\x41")"));
+    CHECK(rejects("\"\\"));
+    CHECK(rejects("\"a\nb\""));
+    CHECK(rejects(std::string_view("\"a\0b\"", 5)));
+    CHECK(rejects("\"abc"));
+
+    CHECK(Json("\"\\/\b\f\n\r\t\x01\x1f\x7fé€").dump() == "\"\\\"\\\\/\\b\\f\\n\\r\\t\\u0001\\u001f\x7fé€\"");
+    for (int c = 0; c < 0x20; ++c) {
+        const std::string s(1, static_cast<char>(c));
+        CHECK(njson::parse(Json(s).dump())->as_string() == s);
+    }
+}
+
+void test_numbers() {
+    for (auto ok : {"0", "-0", "10", "-1", "0.5", "1.25e3", "1E+2", "1e-2", "0e0"}) CHECK(accepts(ok));
+    for (auto ng : {"01", "-01", "+1", ".5", "1.", "-", "1e", "1e+", "0x10", "1_000", "NaN", "Infinity", "-Infinity",
+                    "1.e2", "--1", "1 2"})
+        CHECK(rejects(ng));
+    CHECK(roundtrip("9223372036854775807") == "9223372036854775807");
+    CHECK(roundtrip("-9223372036854775808") == "-9223372036854775808");
+    CHECK(roundtrip("18446744073709551615") == "18446744073709551615");
+    CHECK(njson::parse("18446744073709551616")->as_double() == 0x1p64);
+    CHECK(roundtrip("0.1") == "0.1");
+    CHECK(roundtrip("1.0") == "1.0");
+    CHECK(roundtrip("-0.0") == "-0.0");
+    CHECK(rejects("1e400"));
+    for (double d : {5e-324, -1.7976931348623157e308, 1.0 / 3, 1e23, 123456789012345680.0})
+        CHECK(njson::parse(Json(d).dump())->as_double() == d);
+    CHECK(Json(std::numeric_limits<double>::infinity()).dump() == "null");
+    CHECK(Json(std::nan("")).dump() == "null");
+}
+
+void test_grammar() {
+    CHECK(accepts(" \t\r\n[ 1 , { \"a\" : [ ] } , { } ] \n"));
+    for (auto ng : {"",    " ",       "[1,]",     "[,1]",       "[1 2]",   "[",       "[1",
+                    "{",   "{\"a\"}", "{\"a\":}", "{\"a\":1,}", "{a:1}",   "{'a':1}", "{\"a\":1 \"b\":2}",
+                    "tru", "nulll",   "True",     "[1]]",       "// c\n1", "\f1",     "\u00a01"})
+        CHECK(rejects(ng));
+    CHECK(rejects(std::string_view("1\0", 2)));
+
+    auto arrays = [](int n) { return std::string(n, '[') + std::string(n, ']'); };
+    CHECK(njson::max_depth == 64);
+    CHECK(accepts(arrays(64)));
+    CHECK(rejects(arrays(65)));
+    CHECK(rejects(std::string(1'000'000, '[')));
+    std::string objects;
+    for (int i = 0; i < 65; ++i) objects += "{\"a\":";
+    CHECK(njson::parse(objects).error().message == "nesting too deep");
+    std::string siblings = "[" + arrays(63);  // siblings do not add to the depth
+    for (int i = 0; i < 100; ++i) siblings += "," + arrays(63);
+    CHECK(accepts(siblings + "]"));
+}
+
+void test_errors() {
+    CHECK(fails_at("", 1, 1));
+    CHECK(fails_at("[1,\n  2,\n  x]", 3, 3));
+    CHECK(fails_at("{\"a\" 1}", 1, 6));
+    CHECK(fails_at("[\"é€😀\", x]", 1, 9));  // columns count characters, not bytes
+    CHECK(fails_at("[1] 2", 1, 5));
+}
+
+// ── Reflection ──
+enum class Mode { read_only, workspace_write };
+
+struct Inner {
+    std::string name;
+    std::vector<int> values;
+    bool operator==(const Inner&) const = default;
+};
+
+struct Outer {
+    bool flag;
+    std::int8_t small;
+    std::uint64_t big;
+    double ratio;
+    Mode mode;
+    Inner inner;
+    std::vector<Inner> inners;
+    std::map<std::string, double> scores;
+    std::optional<std::string> note;
+    std::optional<Inner> extra;
+    Json any;
+    int retries = 3;
+    bool operator==(const Outer&) const = default;
+};
+
+void test_structs() {
+    const Outer o{true,
+                  -128,
+                  18446744073709551615u,
+                  0.5,
+                  Mode::workspace_write,
+                  {"i", {1, 2}},
+                  {{"j", {}}},
+                  {{"s", 1.5}},
+                  std::nullopt,
+                  Inner{"e", {9}},
+                  JsonArray{1, nullptr},
+                  7};
+    const std::string text = njson::to_json(o).dump();
+    CHECK(text == R"({"flag":true,"small":-128,"big":18446744073709551615,"ratio":0.5,"mode":"workspace_write",)"
+                  R"("inner":{"name":"i","values":[1,2]},"inners":[{"name":"j","values":[]}],"scores":{"s":1.5},)"
+                  R"("extra":{"name":"e","values":[9]},"any":[1,null],"retries":7})");
+    CHECK(njson::parse_as<Outer>(text) == o);
+    CHECK(njson::from_json<Outer>(njson::to_json(o)) == o);
+
+    struct Defaults {
+        int retries = 3;
+        std::optional<int> limit;
+    };
+    auto d = njson::parse_as<Defaults>("{\"unknown\":[]}");
+    CHECK(d && d->retries == 3 && !d->limit);
+    d = njson::parse_as<Defaults>(R"({"retries":4,"limit":5})");
+    CHECK(d && d->retries == 4 && d->limit == 5);
+    d = njson::parse_as<Defaults>(R"({"limit":null})");
+    CHECK(d && !d->limit);
+    CHECK(njson::to_json(Defaults{}).dump() == R"({"retries":3})");
+
+    // A missing key means nullopt even for an optional with a default, so nullopt survives a round trip.
+    struct OptionalDefault {
+        std::optional<int> a = 5;
+    };
+    CHECK(!njson::parse_as<OptionalDefault>("{}")->a);
+    CHECK(!njson::parse_as<OptionalDefault>(R"({"a":null})")->a);
+    CHECK(njson::parse_as<OptionalDefault>(R"({"a":6})")->a == 6);
+    CHECK(!njson::from_json<OptionalDefault>(njson::to_json(OptionalDefault{std::nullopt}))->a);
+
+    struct Arrays {
+        std::array<int, 2> pair;
+        std::array<Inner, 1> inners;
+    };
+    const std::string arrays = R"({"pair":[1,2],"inners":[{"name":"x","values":[3]}]})";
+    auto a = njson::parse_as<Arrays>(arrays);
+    CHECK(a && a->pair == std::array{1, 2} && a->inners[0].values == std::vector{3});
+    CHECK(a && njson::to_json(*a).dump() == arrays);
+    CHECK(njson::parse_as<std::array<int, 0>>("[]").has_value());
+
+    CHECK(njson::to_json(std::vector<bool>{true, false}).dump() == "[true,false]");
+    CHECK(njson::parse_as<std::vector<bool>>("[true,false]") == std::vector<bool>{true, false});
+    CHECK(njson::to_json(std::vector<std::optional<int>>{1, std::nullopt}).dump() == "[1,null]");
+}
+
+void test_struct_errors() {
+    auto message = [](auto result) { return result ? std::string("success") : result.error().message; };
+    CHECK(message(njson::parse_as<Inner>(R"({"values":[]})")) == "name: missing required field");
+    CHECK(message(njson::parse_as<Inner>(R"({"name":"a","values":[1,"x"]})")) == "values[1]: expected integer");
+    CHECK(message(njson::parse_as<std::vector<Inner>>(R"([{"name":1,"values":[]}])")) == "[0].name: expected string");
+    CHECK(message(njson::parse_as<Inner>("[]")) == "expected object");
+    using Pair = std::array<int, 2>;
+    CHECK(message(njson::parse_as<Pair>("[1]")) == "expected 2 elements, got 1");
+    CHECK(message(njson::parse_as<Pair>("[1,2,3]")) == "expected 2 elements, got 3");
+    CHECK(message(njson::parse_as<Pair>("[1,true]")) == "[1]: expected integer");
+    CHECK(message(njson::parse_as<Pair>("{}")) == "expected array");
+    CHECK(njson::parse_as<std::int8_t>("127") == 127);
+    CHECK(!njson::parse_as<std::int8_t>("128"));
+    CHECK(!njson::parse_as<unsigned>("-1"));
+    CHECK(njson::parse_as<int>("1e2") == 100);
+    CHECK(!njson::parse_as<int>("1.5"));
+    CHECK(!njson::parse_as<std::int64_t>("9223372036854775808"));
+    CHECK(!njson::parse_as<float>("1e300"));
+    CHECK(!njson::parse_as<bool>("1"));
+    CHECK(!njson::parse_as<int>("null"));
+    auto syntax = njson::parse_as<Inner>("{\n\"name\": }");
+    CHECK(!syntax && syntax.error().line == 2 && syntax.error().column == 9);
+}
+
+void test_enums() {
+    CHECK(njson::enum_to_string(Mode::read_only) == "read_only");
+    CHECK(njson::enum_from_string<Mode>("workspace_write") == Mode::workspace_write);
+    CHECK(!njson::enum_from_string<Mode>("nope"));
+    CHECK(!njson::enum_to_string(static_cast<Mode>(99)));
+    CHECK(njson::to_json(static_cast<Mode>(99)).is_null());
+    CHECK(njson::parse_as<Mode>("\"nope\"").error().message == "unknown enum value 'nope'");
+    CHECK(!njson::parse_as<Mode>("0"));
+}
+
+// ── JSON Schema ──
+struct[[= njson::Description("Read a file")]] ReadFileArgs {
+    [[= njson::Description("Path of the file to read")]] std::string path;
+    std::optional<unsigned> limit;
+    [[= njson::Description("Access mode")]] Mode mode = Mode::read_only;
+    std::vector<double> weights;
+    std::map<std::string, bool> flags;
+    Json extra;
+};
+
+void test_schema() {
+    const Json expected = *njson::parse(R"({
+        "type": "object",
+        "description": "Read a file",
+        "properties": {
+            "path": {"type": "string", "description": "Path of the file to read"},
+            "limit": {"type": "integer", "minimum": 0},
+            "mode": {"type": "string", "enum": ["read_only", "workspace_write"], "description": "Access mode"},
+            "weights": {"type": "array", "items": {"type": "number"}},
+            "flags": {"type": "object", "additionalProperties": {"type": "boolean"}},
+            "extra": {}
+        },
+        "required": ["path", "weights", "flags", "extra"],
+        "additionalProperties": false
+    })");
+    CHECK(njson::schema_of<ReadFileArgs>() == expected);
+
+    CHECK(njson::schema_of<std::array<bool, 3>>().dump() ==
+          R"({"type":"array","items":{"type":"boolean"},"minItems":3,"maxItems":3})");
+
+    struct Empty {};
+    CHECK(njson::schema_of<Empty>().dump() ==
+          R"({"type":"object","properties":{},"required":[],"additionalProperties":false})");
+    CHECK(njson::schema_of<Outer>()["properties"]["inner"]["properties"]["name"]["type"].as_string() == "string");
+}
+
+}  // namespace
+
+int main() {
+    test_dom();
+    test_object();
+    test_strings();
+    test_numbers();
+    test_grammar();
+    test_errors();
+    test_structs();
+    test_struct_errors();
+    test_enums();
+    test_schema();
+    std::println("{} checks, {} failed", checks, failures);
+    return failures == 0 ? 0 : 1;
+}

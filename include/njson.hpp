@@ -1,0 +1,802 @@
+// njson.hpp - a small single-header JSON library built on C++26 static reflection
+//
+//   struct Args { std::string path; std::optional<int> limit; };
+//
+//   njson::parse(text)          string -> std::expected<Json, ParseError>
+//   njson::parse_as<Args>(text) string -> std::expected<Args, ParseError>
+//   njson::from_json<Args>(j)   Json   -> std::expected<Args, ParseError>
+//   njson::to_json(args)        struct -> Json
+//   njson::schema_of<Args>()    type   -> JSON Schema (Json)
+//   j.dump()                    Json   -> string
+//
+// Requires GCC 16 or later with -std=c++26 -freflection
+//
+// Conventions:
+//   - Never throws, except for what the standard library throws itself (such as out of memory).
+//   - Strings are assumed to be UTF-8. Bytes are passed through without validation.
+//   - NaN and infinity have no JSON form and are written as null.
+//   - Duplicate keys all stay in the DOM. Lookup returns the last one (last wins).
+#pragma once
+
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <format>
+#include <initializer_list>
+#include <limits>
+#include <map>
+#include <meta>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <unordered_map>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace njson {
+
+inline constexpr int max_depth = 64;  // deepest allowed nesting of arrays and objects
+
+// line and column start at 1 (column counts characters, not bytes).
+// When mapping to a type fails rather than parsing, there is no position: both are 0
+// and message starts with the path instead, as in "user.tags[1]: ...".
+struct ParseError {
+    std::size_t line = 0;
+    std::size_t column = 0;
+    std::string message;
+};
+
+// ───────────────────────────── DOM ─────────────────────────────
+
+class Json;
+using JsonArray = std::vector<Json>;
+
+// Integer types, excluding bool and the character types
+template <class T>
+concept Integer = std::integral<T> && !std::same_as<T, bool> && !std::same_as<T, char> && !std::same_as<T, wchar_t> &&
+                  !std::same_as<T, char8_t> && !std::same_as<T, char16_t> && !std::same_as<T, char32_t>;
+
+// Object that keeps insertion order. Lookup is a linear search from the back.
+class JsonObject {
+public:
+    using Member = std::pair<std::string, Json>;
+
+    JsonObject() = default;
+    JsonObject(std::initializer_list<Member> members);
+
+    const Json* find(std::string_view key) const;  // nullptr if missing
+    Json* find(std::string_view key);
+    void set(std::string key, Json value);     // overwrites, or appends if missing
+    void append(std::string key, Json value);  // appends without checking for duplicates
+
+    std::size_t size() const { return members_.size(); }
+    bool empty() const { return members_.empty(); }
+    auto begin() const { return members_.begin(); }
+    auto end() const { return members_.end(); }
+
+    friend bool operator==(const JsonObject& a, const JsonObject& b);
+
+private:
+    std::vector<Member> members_;
+};
+
+class Json {
+public:
+    Json() = default;  // null
+    Json(std::nullptr_t) {}
+    template <std::same_as<bool> T>  // a template, so that pointers do not convert to bool
+    Json(T b) : value_(b) {}
+    template <Integer T>
+    Json(T n) {
+        if (std::in_range<std::int64_t>(n)) value_ = static_cast<std::int64_t>(n);
+        else value_ = static_cast<std::uint64_t>(n);
+    }
+    template <std::floating_point T>
+    Json(T n) : value_(static_cast<double>(n)) {}
+    Json(const char* s) : value_(std::string(s)) {}
+    Json(std::string_view s) : value_(std::string(s)) {}
+    Json(std::string s) : value_(std::move(s)) {}
+    Json(JsonArray a) : value_(std::move(a)) {}
+    Json(JsonObject o) : value_(std::move(o)) {}
+
+    bool is_null() const { return get_if<std::nullptr_t>() != nullptr; }
+    bool is_bool() const { return get_if<bool>() != nullptr; }
+    bool is_integer() const { return get_if<std::int64_t>() || get_if<std::uint64_t>(); }
+    bool is_number() const { return is_integer() || get_if<double>(); }
+    bool is_string() const { return get_if<std::string>() != nullptr; }
+    bool is_array() const { return get_if<JsonArray>() != nullptr; }
+    bool is_object() const { return get_if<JsonObject>() != nullptr; }
+
+    // These return false, 0 or empty on a type mismatch. Use is_* or get_if to tell the difference.
+    bool as_bool() const { return value_or_empty<bool>(); }
+    std::int64_t as_int() const { return to_integer<std::int64_t>().value_or(0); }
+    double as_double() const {
+        if (auto* n = get_if<std::int64_t>()) return static_cast<double>(*n);
+        if (auto* n = get_if<std::uint64_t>()) return static_cast<double>(*n);
+        return value_or_empty<double>();
+    }
+    const std::string& as_string() const { return value_or_empty<std::string>(); }
+    const JsonArray& as_array() const { return value_or_empty<JsonArray>(); }
+    const JsonObject& as_object() const { return value_or_empty<JsonObject>(); }
+
+    // Read-only. Returns a reference to null if the key or index is missing or the type differs.
+    const Json& operator[](std::string_view key) const {
+        const Json* found = as_object().find(key);
+        return found ? *found : value_or_empty<Json>();
+    }
+    const Json& operator[](std::size_t index) const {
+        const JsonArray& array = as_array();
+        return index < array.size() ? array[index] : value_or_empty<Json>();
+    }
+
+    // Direct access to the stored value, or nullptr if the type differs. Use the non-const one to modify.
+    template <class T>
+    const T* get_if() const {
+        return std::get_if<T>(&value_);
+    }
+    template <class T>
+    T* get_if() {
+        return std::get_if<T>(&value_);
+    }
+
+    // Returns the value if it is an integer that fits in T. Integral values written as 3.0 or 1e2 count too.
+    template <Integer T>
+    std::optional<T> to_integer() const {
+        if (auto* n = get_if<std::uint64_t>()) {
+            if (std::in_range<T>(*n)) return static_cast<T>(*n);
+            return std::nullopt;
+        }
+        std::int64_t n = 0;
+        if (auto* i = get_if<std::int64_t>()) {
+            n = *i;
+        } else if (auto* d = get_if<double>(); d && *d >= -0x1p63 && *d < 0x1p63 && std::trunc(*d) == *d) {
+            n = static_cast<std::int64_t>(*d);
+        } else {
+            return std::nullopt;
+        }
+        if (std::in_range<T>(n)) return static_cast<T>(n);
+        return std::nullopt;
+    }
+
+    std::string dump() const {
+        std::string out;
+        write(out);
+        return out;
+    }
+
+    friend bool operator==(const Json& a, const Json& b) { return a.value_ == b.value_; }
+
+private:
+    // uint64_t is used only for values too large for int64_t.
+    std::variant<std::nullptr_t, bool, std::int64_t, std::uint64_t, double, std::string, JsonArray, JsonObject> value_;
+
+    template <class T>
+    const T& value_or_empty() const {
+        static const T empty{};
+        if constexpr (!std::same_as<T, Json>) {
+            if (auto* value = get_if<T>()) return *value;
+        }
+        return empty;
+    }
+
+    void write(std::string& out) const;
+};
+
+inline JsonObject::JsonObject(std::initializer_list<Member> members) : members_(members) {}
+
+inline const Json* JsonObject::find(std::string_view key) const {
+    for (std::size_t i = members_.size(); i-- > 0;) {
+        if (members_[i].first == key) return &members_[i].second;
+    }
+    return nullptr;
+}
+
+inline Json* JsonObject::find(std::string_view key) { return const_cast<Json*>(std::as_const(*this).find(key)); }
+
+inline void JsonObject::set(std::string key, Json value) {
+    if (Json* found = find(key)) *found = std::move(value);
+    else append(std::move(key), std::move(value));
+}
+
+inline void JsonObject::append(std::string key, Json value) { members_.emplace_back(std::move(key), std::move(value)); }
+
+inline bool operator==(const JsonObject& a, const JsonObject& b) { return a.members_ == b.members_; }
+
+// ───────────────────────────── Writing ─────────────────────────────
+
+namespace detail {
+
+inline void write_string(std::string& out, std::string_view s) {
+    out += '"';
+    for (char c : s) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (static_cast<unsigned char>(c) < 0x20) out += std::format("\\u{:04x}", static_cast<int>(c));
+                else out += c;
+        }
+    }
+    out += '"';
+}
+
+inline void write_number(std::string& out, auto n) {
+    char buffer[32];
+    // Cannot fail: the shortest form fits in 24 characters
+    auto [end, ec] = std::to_chars(buffer, buffer + sizeof buffer, n);
+    std::string_view digits(buffer, end);
+    out += digits;
+    // Keep 1.0 from becoming "1", which would read back as an integer
+    if (std::floating_point<decltype(n)> && digits.find_first_of(".e") == digits.npos) out += ".0";
+}
+
+}  // namespace detail
+
+inline void Json::write(std::string& out) const {
+    if (auto* b = get_if<bool>()) {
+        out += *b ? "true" : "false";
+    } else if (auto* i = get_if<std::int64_t>()) {
+        detail::write_number(out, *i);
+    } else if (auto* u = get_if<std::uint64_t>()) {
+        detail::write_number(out, *u);
+    } else if (auto* d = get_if<double>(); d && std::isfinite(*d)) {
+        detail::write_number(out, *d);
+    } else if (auto* s = get_if<std::string>()) {
+        detail::write_string(out, *s);
+    } else if (auto* array = get_if<JsonArray>()) {
+        out += '[';
+        for (bool first = true; const Json& item : *array) {
+            if (!std::exchange(first, false)) out += ',';
+            item.write(out);
+        }
+        out += ']';
+    } else if (auto* object = get_if<JsonObject>()) {
+        out += '{';
+        for (bool first = true; const auto& [key, value] : *object) {
+            if (!std::exchange(first, false)) out += ',';
+            detail::write_string(out, key);
+            out += ':';
+            value.write(out);
+        }
+        out += '}';
+    } else {
+        out += "null";
+    }
+}
+
+// ───────────────────────────── Parsing (RFC 8259) ─────────────────────────────
+
+namespace detail {
+
+// Each function returns true on success. On failure it fills in error and returns false, and callers just return.
+class Parser {
+public:
+    explicit Parser(std::string_view text) : text_(text) {}
+
+    ParseError error;
+
+    bool parse_document(Json& out) {
+        skip_whitespace();
+        if (!parse_value(out)) return false;
+        skip_whitespace();
+        return pos_ == text_.size() || fail("unexpected characters after JSON value");
+    }
+
+private:
+    std::string_view text_;
+    std::size_t pos_ = 0;
+    int depth_ = 0;
+
+    // Line and column are counted from the start of the text, only when an error occurs
+    bool fail(std::string message) {
+        error = {1, 1, std::move(message)};
+        for (char c : text_.substr(0, pos_)) {
+            if (c == '\n') {
+                ++error.line;
+                error.column = 1;
+            } else if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) {  // skip UTF-8 continuation bytes
+                ++error.column;
+            }
+        }
+        return false;
+    }
+
+    char peek() const { return pos_ < text_.size() ? text_[pos_] : '\0'; }
+    bool consume(char c) {
+        if (pos_ >= text_.size() || text_[pos_] != c) return false;
+        ++pos_;
+        return true;
+    }
+    void skip_whitespace() {
+        while (consume(' ') || consume('\t') || consume('\n') || consume('\r')) {
+        }
+    }
+
+    bool parse_value(Json& out) {
+        if (pos_ == text_.size()) return fail("unexpected end of input");
+        switch (peek()) {
+            case '{': return parse_object(out);
+            case '[': return parse_array(out);
+            case '"': {
+                std::string s;
+                if (!parse_string(s)) return false;
+                out = std::move(s);
+                return true;
+            }
+            case 't': return parse_literal("true", true, out);
+            case 'f': return parse_literal("false", false, out);
+            case 'n': return parse_literal("null", nullptr, out);
+            default: return parse_number(out);
+        }
+    }
+
+    bool parse_literal(std::string_view word, Json value, Json& out) {
+        if (!text_.substr(pos_).starts_with(word)) return fail("invalid literal");
+        pos_ += word.size();
+        out = std::move(value);
+        return true;
+    }
+
+    bool parse_array(Json& out) {
+        if (depth_ == max_depth) return fail("nesting too deep");
+        ++depth_;
+        ++pos_;  // '['
+        JsonArray array;
+        skip_whitespace();
+        if (!consume(']')) {
+            do {
+                skip_whitespace();
+                if (!parse_value(array.emplace_back())) return false;
+                skip_whitespace();
+            } while (consume(','));
+            if (!consume(']')) return fail("expected ',' or ']'");
+        }
+        --depth_;
+        out = std::move(array);
+        return true;
+    }
+
+    bool parse_object(Json& out) {
+        if (depth_ == max_depth) return fail("nesting too deep");
+        ++depth_;
+        ++pos_;  // '{'
+        JsonObject object;
+        skip_whitespace();
+        if (!consume('}')) {
+            do {
+                std::string key;
+                Json value;
+                skip_whitespace();
+                if (peek() != '"') return fail("expected string key");
+                if (!parse_string(key)) return false;
+                skip_whitespace();
+                if (!consume(':')) return fail("expected ':'");
+                skip_whitespace();
+                if (!parse_value(value)) return false;
+                object.append(std::move(key), std::move(value));
+                skip_whitespace();
+            } while (consume(','));
+            if (!consume('}')) return fail("expected ',' or '}'");
+        }
+        --depth_;
+        out = std::move(object);
+        return true;
+    }
+
+    bool skip_digits() {
+        const std::size_t start = pos_;
+        while (peek() >= '0' && peek() <= '9') ++pos_;
+        return pos_ > start;
+    }
+
+    // Checks the grammar here, then leaves the conversion to std::from_chars
+    bool parse_number(Json& out) {
+        const std::size_t start = pos_;
+        const bool negative = consume('-');
+        if (!consume('0') && !skip_digits()) return fail(negative ? "expected digit" : "unexpected character");
+        bool integer = true;
+        if (consume('.')) {
+            integer = false;
+            if (!skip_digits()) return fail("expected digit after '.'");
+        }
+        if (consume('e') || consume('E')) {
+            integer = false;
+            if (!consume('+')) consume('-');
+            if (!skip_digits()) return fail("expected digit in exponent");
+        }
+
+        const char* first = text_.data() + start;
+        const char* last = text_.data() + pos_;
+        auto convert = [&](auto n) {
+            if (std::from_chars(first, last, n).ec != std::errc{}) return false;
+            out = n;
+            return true;
+        };
+        // Integers that do not fit in 64 bits are approximated as double
+        if (integer && (convert(std::int64_t{}) || convert(std::uint64_t{}))) return true;
+        if (convert(double{})) return true;
+        pos_ = start;
+        return fail("number out of range");
+    }
+
+    bool parse_string(std::string& out) {
+        ++pos_;  // '"'
+        while (pos_ < text_.size()) {
+            const char c = text_[pos_];
+            if (static_cast<unsigned char>(c) < 0x20) return fail("unescaped control character in string");
+            if (c == '\\') {
+                if (!parse_escape(out)) return false;
+                continue;
+            }
+            ++pos_;
+            if (c == '"') return true;
+            out += c;
+        }
+        return fail("unterminated string");
+    }
+
+    bool parse_escape(std::string& out) {
+        ++pos_;  // '\'
+        const char c = peek();
+        switch (c) {
+            case '"':
+            case '\\':
+            case '/': out += c; break;
+            case 'b': out += '\b'; break;
+            case 'f': out += '\f'; break;
+            case 'n': out += '\n'; break;
+            case 'r': out += '\r'; break;
+            case 't': out += '\t'; break;
+            case 'u': return parse_unicode_escape(out);
+            default: return fail("invalid escape sequence");
+        }
+        ++pos_;
+        return true;
+    }
+
+    // \uXXXX. Characters from U+10000 up take a surrogate pair, such as \uD83D\uDE00.
+    bool parse_unicode_escape(std::string& out) {
+        std::uint32_t code = 0;
+        if (!parse_hex4(code)) return false;
+        if (code >= 0xDC00 && code <= 0xDFFF) return fail("unpaired low surrogate");
+        if (code >= 0xD800 && code <= 0xDBFF) {
+            std::uint32_t low = 0;
+            if (!consume('\\') || peek() != 'u') return fail("unpaired high surrogate");
+            if (!parse_hex4(low)) return false;
+            if (low < 0xDC00 || low > 0xDFFF) return fail("unpaired high surrogate");
+            code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+        }
+        append_utf8(out, code);
+        return true;
+    }
+
+    bool parse_hex4(std::uint32_t& code) {
+        ++pos_;  // 'u'
+        const std::string_view digits = text_.substr(pos_, 4);
+        auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), code, 16);
+        if (ec != std::errc{} || end != digits.data() + 4) return fail("expected 4 hex digits after \\u");
+        pos_ += 4;
+        return true;
+    }
+
+    static void append_utf8(std::string& out, std::uint32_t code) {
+        auto tail = [&](int shift) { out += static_cast<char>(0x80 | ((code >> shift) & 0x3F)); };
+        if (code < 0x80) {
+            out += static_cast<char>(code);
+        } else if (code < 0x800) {
+            out += static_cast<char>(0xC0 | (code >> 6));
+            tail(0);
+        } else if (code < 0x10000) {
+            out += static_cast<char>(0xE0 | (code >> 12));
+            tail(6), tail(0);
+        } else {
+            out += static_cast<char>(0xF0 | (code >> 18));
+            tail(12), tail(6), tail(0);
+        }
+    }
+};
+
+}  // namespace detail
+
+inline std::expected<Json, ParseError> parse(std::string_view text) {
+    Json out;
+    detail::Parser parser(text);
+    if (!parser.parse_document(out)) return std::unexpected(std::move(parser.error));
+    return out;
+}
+
+// ───────────────────────────── Reflection helpers ─────────────────────────────
+
+// Annotation that adds a description to the schema. Works on members and on the struct itself.
+//   struct [[=njson::Description("Read a file")]] Args {
+//       [[=njson::Description("Path of the file to read")]] std::string path;
+//   };
+struct Description {
+    const char* text;
+    consteval Description(std::string_view s) : text(std::define_static_string(s)) {}
+};
+
+namespace detail {
+
+// Whether T is some Template<...>, for example is_specialization<T>(^^std::vector)
+template <class T>
+consteval bool is_specialization(std::meta::info template_info) {
+    constexpr std::meta::info type = std::meta::dealias(^^T);
+    return std::meta::has_template_arguments(type) && std::meta::template_of(type) == template_info;
+}
+
+template <class T>
+concept Optional = is_specialization<T>(^^std::optional);
+template <class T>
+concept Vector = is_specialization<T>(^^std::vector);
+template <class T>
+concept Array = is_specialization<T>(^^std::array);
+template <class T>
+concept StringMap = (is_specialization<T>(^^std::map) || is_specialization<T>(^^std::unordered_map)) &&
+                    std::same_as<typename T::key_type, std::string>;
+template <class T>
+concept Enum = std::is_enum_v<T>;
+template <class T>
+concept Struct = std::is_class_v<T> && std::is_aggregate_v<T>;
+
+template <class T>
+inline constexpr bool unsupported = false;  // makes static_assert depend on T, so the error names the type
+
+// Members of a struct and enumerators of an enum, as static arrays that template for can iterate.
+template <Struct T>
+consteval auto members() {
+    constexpr auto access = std::meta::access_context::unprivileged();
+    static_assert(std::meta::bases_of(^^T, access).empty(), "njson: structs with base classes are not supported");
+    return std::define_static_array(std::meta::nonstatic_data_members_of(^^T, access));
+}
+template <Enum E>
+consteval auto enumerators() {
+    return std::define_static_array(std::meta::enumerators_of(^^E));
+}
+
+template <std::meta::info Member>
+using MemberType = std::remove_cv_t<typename[:std::meta::type_of(Member):]>;
+
+// Members whose key may be absent from the JSON: optionals and those with a default value
+template <std::meta::info Member>
+inline constexpr bool may_be_missing =
+    Optional<MemberType<Member>> || std::meta::has_default_member_initializer(Member);
+
+template <std::meta::info Entity>
+void add_description(JsonObject& schema) {
+    template for (constexpr auto note :
+                  std::define_static_array(std::meta::annotations_of_with_type(Entity, ^^Description))) {
+        schema.set("description", std::meta::extract<Description>(note).text);
+    }
+}
+
+}  // namespace detail
+
+// ───────────────────────────── C++ values <-> Json ─────────────────────────────
+
+template <detail::Enum E>
+std::optional<std::string_view> enum_to_string(E value) {
+    template for (constexpr auto e : detail::enumerators<E>()) {
+        if (value == [:e:]) return std::meta::identifier_of(e);
+    }
+    return std::nullopt;
+}
+
+template <detail::Enum E>
+std::optional<E> enum_from_string(std::string_view name) {
+    template for (constexpr auto e : detail::enumerators<E>()) {
+        if (name == std::meta::identifier_of(e)) return [:e:];
+    }
+    return std::nullopt;
+}
+
+template <class T>
+Json to_json(const T& value) {
+    if constexpr (std::constructible_from<Json, const T&>) {  // bool, numbers, strings, Json itself
+        return Json(value);
+    } else if constexpr (detail::Enum<T>) {  // values without a name become null
+        auto name = enum_to_string(value);
+        return name ? Json(*name) : Json();
+    } else if constexpr (detail::Optional<T>) {
+        return value ? to_json(*value) : Json();
+    } else if constexpr (detail::Vector<T> || detail::Array<T>) {
+        JsonArray array;
+        for (const typename T::value_type& item : value) array.push_back(to_json(item));
+        return array;
+    } else if constexpr (detail::StringMap<T>) {
+        JsonObject object;
+        for (const auto& [key, item] : value) object.append(key, to_json(item));
+        return object;
+    } else if constexpr (detail::Struct<T>) {
+        JsonObject object;
+        template for (constexpr auto member : detail::members<T>()) {
+            const auto& field = value.[:member:];
+            if constexpr (detail::Optional<detail::MemberType<member>>) {
+                if (!field) continue;  // nullopt omits the key
+            }
+            object.append(std::string(std::meta::identifier_of(member)), to_json(field));
+        }
+        return object;
+    } else {
+        static_assert(detail::unsupported<T>, "njson: type not supported by to_json");
+    }
+}
+
+namespace detail {
+
+// Where reading failed. path is built by prepending while returning from the inside out.
+struct ReadError {
+    std::string path;
+    std::string message;
+
+    bool fail(std::string text) {
+        message = std::move(text);
+        return false;
+    }
+    bool inside(std::string_view parent) {
+        path.insert(0, parent);
+        return false;
+    }
+};
+
+template <class T>
+bool read(const Json& j, T& out, ReadError& error) {
+    if constexpr (std::same_as<T, Json>) {
+        out = j;
+    } else if constexpr (std::same_as<T, bool> || std::same_as<T, std::string>) {
+        auto* value = j.get_if<T>();
+        if (!value) return error.fail(std::same_as<T, bool> ? "expected boolean" : "expected string");
+        out = *value;
+    } else if constexpr (Integer<T>) {
+        auto value = j.to_integer<T>();
+        if (!value) return error.fail(j.is_number() ? "integer out of range or not integral" : "expected integer");
+        out = *value;
+    } else if constexpr (std::floating_point<T>) {
+        if (!j.is_number()) return error.fail("expected number");
+        if (std::abs(j.as_double()) > std::numeric_limits<T>::max()) return error.fail("number out of range");
+        out = static_cast<T>(j.as_double());
+    } else if constexpr (Enum<T>) {
+        if (!j.is_string()) return error.fail("expected string");
+        auto value = enum_from_string<T>(j.as_string());
+        if (!value) return error.fail(std::format("unknown enum value '{}'", j.as_string()));
+        out = *value;
+    } else if constexpr (Optional<T>) {
+        if (j.is_null()) out.reset();
+        else return read(j, out.emplace(), error);
+    } else if constexpr (Vector<T>) {
+        if (!j.is_array()) return error.fail("expected array");
+        for (std::size_t i = 0; i < j.as_array().size(); ++i) {
+            typename T::value_type item{};
+            if (!read(j[i], item, error)) return error.inside(std::format("[{}]", i));
+            out.push_back(std::move(item));
+        }
+    } else if constexpr (Array<T>) {
+        if (!j.is_array()) return error.fail("expected array");
+        if (j.as_array().size() != out.size()) {
+            return error.fail(std::format("expected {} elements, got {}", out.size(), j.as_array().size()));
+        }
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            if (!read(j[i], out[i], error)) return error.inside(std::format("[{}]", i));
+        }
+    } else if constexpr (StringMap<T>) {
+        if (!j.is_object()) return error.fail("expected object");
+        for (const auto& [key, value] : j.as_object()) {
+            typename T::mapped_type item{};
+            if (!read(value, item, error)) return error.inside("." + key);
+            out.insert_or_assign(key, std::move(item));
+        }
+    } else if constexpr (Struct<T>) {  // keys the struct does not have are ignored
+        if (!j.is_object()) return error.fail("expected object");
+        template for (constexpr auto member : members<T>()) {
+            constexpr std::string_view name = std::meta::identifier_of(member);
+            if (const Json* value = j.as_object().find(name)) {
+                MemberType<member> field{};
+                if (!read(*value, field, error)) return error.inside(std::format(".{}", name));
+                out.[:member:] = std::move(field);
+            } else if constexpr (Optional<MemberType<member>>) {
+                out.[:member:].reset();  // a missing key means nullopt, even with a default value
+            } else if constexpr (!may_be_missing<member>) {
+                error.fail("missing required field");
+                return error.inside(std::format(".{}", name));
+            }
+        }
+    } else {
+        static_assert(unsupported<T>, "njson: type not supported by from_json");
+    }
+    return true;
+}
+
+}  // namespace detail
+
+template <class T>
+std::expected<T, ParseError> from_json(const Json& j) {
+    T out{};
+    detail::ReadError error;
+    if (detail::read(j, out, error)) return out;
+    std::string_view path = error.path;
+    if (path.starts_with('.')) path.remove_prefix(1);
+    return std::unexpected(
+        ParseError{.message = path.empty() ? error.message : std::format("{}: {}", path, error.message)});
+}
+
+template <class T>
+std::expected<T, ParseError> parse_as(std::string_view text) {
+    return parse(text).and_then([](const Json& j) { return from_json<T>(j); });
+}
+
+// ───────────────────────────── JSON Schema ─────────────────────────────
+
+namespace detail {
+
+// Parents lists the enclosing structs, so that a type containing itself is a compile error, not infinite recursion.
+template <class T, class... Parents>
+JsonObject schema() {
+    if constexpr (std::same_as<T, Json>) {
+        return {};  // an empty schema accepts anything
+    } else if constexpr (std::same_as<T, bool>) {
+        return {{"type", "boolean"}};
+    } else if constexpr (Integer<T>) {
+        JsonObject object{{"type", "integer"}};
+        if (std::unsigned_integral<T>) object.set("minimum", 0);
+        return object;
+    } else if constexpr (std::floating_point<T>) {
+        return {{"type", "number"}};
+    } else if constexpr (std::same_as<T, std::string>) {
+        return {{"type", "string"}};
+    } else if constexpr (Enum<T>) {
+        JsonArray names;
+        template for (constexpr auto e : enumerators<T>()) names.push_back(std::meta::identifier_of(e));
+        return {{"type", "string"}, {"enum", std::move(names)}};
+    } else if constexpr (Optional<T>) {  // shown as optional by leaving it out of required
+        return schema<typename T::value_type, Parents...>();
+    } else if constexpr (Vector<T>) {
+        return {{"type", "array"}, {"items", schema<typename T::value_type, Parents...>()}};
+    } else if constexpr (Array<T>) {
+        constexpr std::size_t size = std::tuple_size_v<T>;
+        return {{"type", "array"},
+                {"items", schema<typename T::value_type, Parents...>()},
+                {"minItems", size},
+                {"maxItems", size}};
+    } else if constexpr (StringMap<T>) {
+        return {{"type", "object"}, {"additionalProperties", schema<typename T::mapped_type, Parents...>()}};
+    } else if constexpr (Struct<T>) {
+        static_assert(!(std::same_as<T, Parents> || ...), "njson: cannot generate a schema for a recursive struct");
+        JsonObject object{{"type", "object"}};
+        add_description<^^T>(object);
+        JsonObject properties;
+        JsonArray required;
+        template for (constexpr auto member : members<T>()) {
+            const std::string name(std::meta::identifier_of(member));
+            JsonObject property = schema<MemberType<member>, T, Parents...>();
+            add_description<member>(property);
+            properties.append(name, std::move(property));
+            if (!may_be_missing<member>) required.push_back(name);
+        }
+        object.append("properties", std::move(properties));
+        object.append("required", std::move(required));
+        object.append("additionalProperties", false);
+        return object;
+    } else {
+        static_assert(unsupported<T>, "njson: type not supported by schema_of");
+    }
+}
+
+}  // namespace detail
+
+template <class T>
+Json schema_of() {
+    return detail::schema<T>();
+}
+
+}  // namespace njson
