@@ -63,6 +63,54 @@ void test_dom() {
     CHECK(built.get_if<JsonArray>() == nullptr);
 }
 
+void test_writable_index() {
+    Json j;
+    j["user"]["name"] = "Ann";  // null becomes an object at each level
+    j["count"] = 1;
+    j["count"] = 2;
+    j["list"] = JsonArray{1, 2};
+    j["list"][1] = "two";
+    CHECK(j.dump() == R"({"user":{"name":"Ann"},"count":2,"list":[1,"two"]})");
+
+    // Reading adds a missing key, unless the Json is const
+    CHECK(j["missing"].is_null());
+    CHECK(j.as_object().find("missing") != nullptr);
+    const Json& view = j;
+    CHECK(view["other"]["deep"].is_null());
+    CHECK(j.as_object().find("other") == nullptr);
+
+    // Type mismatches and missing indexes change nothing
+    const Json before = j;
+    CHECK(j["count"]["x"].is_null());
+    j["count"]["x"] = 1;
+    j["count"]["x"]["y"] = 1;
+    j["count"][0] = 1;
+    j["list"]["key"] = 1;
+    j["list"][2] = 1;
+    j["list"][-1] = 1;
+    CHECK(j == before);
+    CHECK(j["count"]["x"].is_null());  // nothing is left over from the ignored writes
+
+    // The last of duplicate keys is the one that is written
+    Json twice = *njson::parse(R"({"k":1,"k":2})");
+    twice["k"] = 3;
+    CHECK(twice.dump() == R"({"k":1,"k":3})");
+
+    // Adding a key moves the other values, so the right side must be copied first
+    const std::string text(100, 'x');
+    Json copy = JsonObject{{"old", text}};
+    copy["new"] = copy["old"];
+    CHECK(copy["new"].as_string() == text && copy["old"].as_string() == text);
+    copy["moved"] = std::move(copy["old"]);
+    CHECK(copy["moved"].as_string() == text);
+    copy["text"] = copy["new"].as_string();
+    CHECK(copy["text"].as_string() == text);
+    copy["self"] = copy;
+    CHECK(copy["self"]["new"].as_string() == text);
+    copy = copy["self"]["new"];  // replace a value with a part of itself
+    CHECK(copy.as_string() == text);
+}
+
 void test_object() {
     CHECK(roundtrip(R"({"z":1,"a":2,"m":3})") == R"({"z":1,"a":2,"m":3})");
     CHECK((*njson::parse(R"({"k":1,"other":0,"k":2})"))["k"].as_int() == 2);
@@ -377,6 +425,7 @@ void test_schema() {
 
 int main() {
     test_dom();
+    test_writable_index();
     test_object();
     test_strings();
     test_utf8();

@@ -76,13 +76,22 @@ j["user"]["tags"][1].as_string();    // "y"
 j["nobody"]["name"].as_string();     // "" (missing keys and indexes give null)
 j["nobody"].is_null();               // true
 
-njson::JsonObject message{{"role", "user"}, {"content", "Hello"}};
-message.set("content", "Hi");
-njson::Json(message).dump();         // {"role":"user","content":"Hi"}
+njson::Json message = njson::JsonObject{{"role", "user"}, {"content", "Hello"}};
+message["content"] = "Hi";
+message["meta"]["id"] = 7;
+message.dump();                      // {"role":"user","content":"Hi","meta":{"id":7}}
 ```
 
-`operator[]` is read-only. The `as_*` functions return an empty value when the type differs, so check with `is_*` when the
-difference matters. If a key appears twice, the last one wins.
+What `operator[]` does with a missing key depends on `const`:
+
+- On a `const Json`, it returns null and changes nothing. Use this for reading.
+- On a non-const `Json`, it adds the key with a null value, even when you only read it.
+
+Arrays never grow through `operator[]`. On a non-const `Json`, writing to a missing index or to a value of another type has
+no effect. Adding a key invalidates references to the other values of that object, as in `std::vector`.
+
+The `as_*` functions return an empty value when the type differs, so check with `is_*` when the difference matters. If a key
+appears twice, the last one wins.
 
 ### JSON Schema for tool calling
 

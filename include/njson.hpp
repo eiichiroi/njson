@@ -92,6 +92,13 @@ private:
 class Json {
 public:
     Json() = default;  // null
+    Json(const Json&) = default;
+    Json(Json&&) = default;
+    // By value, so that j["new"] = j["old"] copies the right side before the left side adds a key and moves it
+    Json& operator=(Json other) {
+        value_ = std::move(other.value_);
+        return *this;
+    }
     Json(std::nullptr_t) {}
     template <std::same_as<bool> T>  // a template, so that pointers do not convert to bool
     Json(T b) : value_(b) {}
@@ -128,7 +135,7 @@ public:
     const JsonArray& as_array() const { return value_or_empty<JsonArray>(); }
     const JsonObject& as_object() const { return value_or_empty<JsonObject>(); }
 
-    // Read-only. Returns a reference to null if the key or index is missing or the type differs.
+    // On a const Json, a missing key or index or a type mismatch gives a reference to null. Nothing is changed.
     const Json& operator[](std::string_view key) const {
         const Json* found = as_object().find(key);
         return found ? *found : value_or_empty<Json>();
@@ -136,6 +143,21 @@ public:
     const Json& operator[](std::size_t index) const {
         const JsonArray& array = as_array();
         return index < array.size() ? array[index] : value_or_empty<Json>();
+    }
+
+    // On a non-const Json, a missing key is added with a null value, and a null Json becomes an object first.
+    // Arrays never grow. A missing index or a type mismatch gives a temporary null, and writing to it has no effect.
+    // Adding a key invalidates references to the other values of that object, as in std::vector.
+    Json& operator[](std::string_view key) {
+        if (is_null()) value_ = JsonObject();
+        auto* object = get_if<JsonObject>();
+        if (!object) return ignored();
+        if (!object->find(key)) object->append(std::string(key), Json());
+        return *object->find(key);
+    }
+    Json& operator[](std::size_t index) {
+        auto* array = get_if<JsonArray>();
+        return array && index < array->size() ? (*array)[index] : ignored();
     }
 
     // Direct access to the stored value, or nullptr if the type differs. Use the non-const one to modify.
@@ -186,6 +208,12 @@ private:
             if (auto* value = get_if<T>()) return *value;
         }
         return empty;
+    }
+
+    static Json& ignored() {
+        thread_local Json value;
+        value = Json();
+        return value;
     }
 
     void write(std::string& out) const;

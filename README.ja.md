@@ -73,12 +73,20 @@ j["user"]["tags"][1].as_string();    // "y"
 j["nobody"]["name"].as_string();     // "" (missing keys and indexes give null)
 j["nobody"].is_null();               // true
 
-njson::JsonObject message{{"role", "user"}, {"content", "Hello"}};
-message.set("content", "Hi");
-njson::Json(message).dump();         // {"role":"user","content":"Hi"}
+njson::Json message = njson::JsonObject{{"role", "user"}, {"content", "Hello"}};
+message["content"] = "Hi";
+message["meta"]["id"] = 7;
+message.dump();                      // {"role":"user","content":"Hi","meta":{"id":7}}
 ```
 
-`operator[]` は読み取り専用です。`as_*` は型が違うと空の値を返すので、区別が必要なときは `is_*` で確認してください。同じキーが複数あるときは、最後のものが優先されます。
+キーがないときの `operator[]` の動作は、`const` かどうかで変わります。
+
+- `const Json` では null を返し、何も変更しません。読み取りにはこちらを使ってください。
+- `const` でない `Json` では、読むだけでも、値が null のキーを追加します。
+
+`operator[]` で配列が伸びることはありません。`const` でない `Json` で、範囲外の添字や型の違う値に書き込んでも、何も起きません。キーを追加すると、`std::vector` と同じように、そのオブジェクトのほかの値への参照は無効になります。
+
+`as_*` は型が違うと空の値を返すので、区別が必要なときは `is_*` で確認してください。同じキーが複数あるときは、最後のものが優先されます。
 
 ### Tool Calling 用の JSON Schema
 
