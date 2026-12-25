@@ -600,6 +600,10 @@ consteval auto enumerators() {
     return std::define_static_array(std::meta::enumerators_of(^^E));
 }
 
+// Wide enough for every value of the enum, whatever its underlying type is (including char and bool)
+template <Enum E>
+using EnumNumber = std::conditional_t<std::is_signed_v<std::underlying_type_t<E>>, std::int64_t, std::uint64_t>;
+
 template <std::meta::info Member>
 using MemberType = std::remove_cv_t<typename[:std::meta::type_of(Member):]>;
 
@@ -640,9 +644,9 @@ template <class T>
 Json to_json(const T& value) {
     if constexpr (std::constructible_from<Json, const T&>) {  // bool, numbers, strings, Json itself
         return Json(value);
-    } else if constexpr (detail::Enum<T>) {  // values without a name become null
+    } else if constexpr (detail::Enum<T>) {  // values without a name are written as numbers
         auto name = enum_to_string(value);
-        return name ? Json(*name) : Json();
+        return name ? Json(*name) : Json(static_cast<detail::EnumNumber<T>>(value));
     } else if constexpr (detail::Optional<T>) {
         return value ? to_json(*value) : Json();
     } else if constexpr (detail::Vector<T> || detail::Array<T>) {
@@ -702,6 +706,14 @@ bool read(const Json& j, T& out, ReadError& error) {
         if (std::abs(j.as_double()) > std::numeric_limits<T>::max()) return error.fail("number out of range");
         out = static_cast<T>(j.as_double());
     } else if constexpr (Enum<T>) {
+        if (j.is_number()) {  // how to_json writes values without a name
+            auto number = j.to_integer<EnumNumber<T>>();
+            if (!number || static_cast<EnumNumber<T>>(static_cast<T>(*number)) != *number) {
+                return error.fail("enum number out of range or not integral");
+            }
+            out = static_cast<T>(*number);
+            return true;
+        }
         if (!j.is_string()) return error.fail("expected string");
         auto value = enum_from_string<T>(j.as_string());
         if (!value) return error.fail(std::format("unknown enum value '{}'", j.as_string()));

@@ -301,9 +301,40 @@ void test_enums() {
     CHECK(njson::enum_from_string<Mode>("workspace_write") == Mode::workspace_write);
     CHECK(!njson::enum_from_string<Mode>("nope"));
     CHECK(!njson::enum_to_string(static_cast<Mode>(99)));
-    CHECK(njson::to_json(static_cast<Mode>(99)).is_null());
+    CHECK(njson::to_json(static_cast<Mode>(99)).dump() == "99");
     CHECK(njson::parse_as<Mode>("\"nope\"").error().message == "unknown enum value 'nope'");
-    CHECK(!njson::parse_as<Mode>("0"));
+    CHECK(njson::parse_as<Mode>("99") == static_cast<Mode>(99));
+    CHECK(njson::parse_as<Mode>("0") == Mode::read_only);
+    CHECK(!njson::parse_as<Mode>("1.5"));
+    CHECK(!njson::parse_as<Mode>("2147483648"));
+    CHECK(!njson::parse_as<Mode>("true"));
+    CHECK(!njson::parse_as<Mode>("null"));
+
+    enum class Small : std::int8_t { a };
+    CHECK(njson::parse_as<Small>("-128") == static_cast<Small>(-128));
+    CHECK(njson::to_json(static_cast<Small>(-128)).dump() == "-128");
+    CHECK(!njson::parse_as<Small>("128"));
+
+    enum class Big : std::uint64_t { a };
+    CHECK(njson::to_json(static_cast<Big>(18446744073709551615u)).dump() == "18446744073709551615");
+    CHECK(njson::parse_as<Big>("18446744073709551615") == static_cast<Big>(18446744073709551615u));
+    CHECK(!njson::parse_as<Big>("-1"));
+
+    enum class Letter : char { a = 'a' };
+    CHECK(njson::to_json(static_cast<Letter>('b')).dump() == "98");
+    CHECK(njson::parse_as<Letter>("98") == static_cast<Letter>('b'));
+
+    enum class Switch : bool { off, on };
+    CHECK(njson::parse_as<Switch>("1") == Switch::on);
+    CHECK(!njson::parse_as<Switch>("2"));
+
+    enum Flags : unsigned { read = 1, write = 2 };
+    struct File {
+        Flags flags;
+    };
+    const File file{static_cast<Flags>(read | write)};
+    CHECK(njson::to_json(file).dump() == R"({"flags":3})");
+    CHECK(njson::from_json<File>(njson::to_json(file))->flags == file.flags);
 }
 
 // ── JSON Schema ──

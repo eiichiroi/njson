@@ -43,7 +43,8 @@ if (args) {
 
 - A `std::optional` that is `nullopt` is left out of the JSON, and a missing key reads back as `nullopt`.
 - A member with a default value keeps it when the key is missing. Any other missing key is an error.
-- Enums are written as the names of their enumerators.
+- Enums are written as the names of their enumerators. A value without a name, such as combined flags, is written as its
+  number. Reading accepts any number that fits the enum, so check the value if it must be one of the named ones.
 - Keys that the struct does not have are ignored.
 
 Members can be `bool`, numbers, `std::string`, enums, `std::optional`, `std::vector`, `std::array`, `std::map` and
