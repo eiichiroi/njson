@@ -28,7 +28,7 @@ C++26 の静的リフレクションを使った、単一ヘッダの小さな J
 | `njson::parse_as<T>(text)` | JSON 文字列 | 構造体 `T` |
 | `njson::from_json<T>(json)` | `Json` | 構造体 `T` |
 | `njson::to_json(value)` | 構造体 | `Json` |
-| `json.dump()` | `Json` | JSON 文字列 |
+| `json.dump()` | `Json` | JSON 文字列(`dump(2)` で空白 2 個ずつ字下げ) |
 | `njson::schema_of<T>()` | 型 `T` | JSON Schema(`Json`) |
 
 上の3つは失敗することがあり、`std::expected` を返します。
@@ -61,6 +61,19 @@ if (args) {
 - 構造体にないキーは無視します。
 
 メンバに使える型は、`bool`、数値、`std::string`、enum、`std::optional`、`std::vector`、`std::array`、キーが文字列の `std::map` と `std::unordered_map`、ほかの構造体です。それ以外の値には `njson::Json` を使います。
+
+キーや enum の値が C++ の名前にできない場合は、`njson::Name` で JSON での名前を指定します。読み込み、書き出し、スキーマのすべてで使われます。
+
+```cpp
+enum class Effort { low, extra_high [[=njson::Name("extra-high")]] };
+
+struct Options {
+    [[=njson::Name("class")]] std::string class_name;
+    Effort effort = Effort::low;
+};
+
+njson::to_json(Options{"a", Effort::extra_high}).dump();    // {"class":"a","effort":"extra-high"}
+```
 
 `from_json` は、ツール呼び出しの引数のように、JSON のほかの部分を見てから型を決めるときに使います。
 
@@ -180,7 +193,9 @@ std::print("{}", chunk["choices"][0]["delta"]["content"].as_string());    // Hel
 - 解析できる入れ子は 64 段までです。`dump()` に制限はありません。
 - 文字列は UTF-8 です。不正なバイトは解析時にエラーになり、`dump()` では 1 バイトごとに U+FFFD(�)へ置き換えます。
 - NaN と無限大は `null` として書き出します。
-- 基底クラスを持つ構造体、C 配列のメンバ、再帰する構造体のスキーマ生成は、コンパイルエラーになります。
+- 基底クラスも普通の構造体である必要があります。基底クラスのメンバは、同じ JSON オブジェクトの先頭に並びます。
+- `char` の配列は文字列として扱います。それ以外の C 配列は、`std::array` と同じく要素数の一致が必要です。
+- 再帰する構造体のスキーマ生成は、コンパイルエラーになります。
 - Clang 23 は C++26 のリフレクションに対応していないため、コンパイルできません。
 
 ## ビルドとテスト
@@ -207,8 +222,15 @@ cmake --build build -t format-check  # 確認だけ行い、未整形があれ�
 ## ほかの CMake プロジェクトから使う
 
 ```cmake
-add_subdirectory(njson)
+add_subdirectory(njson)  # or find_package(njson 0.1 REQUIRED) after installing it
 target_link_libraries(my_app PRIVATE njson::njson)
+```
+
+インストールするには、このリポジトリで次を実行します。
+
+```sh
+cmake -B build -DCMAKE_CXX_COMPILER=g++-16 -DNJSON_BUILD_TESTS=OFF
+cmake --install build --prefix ~/.local  # then pass -DCMAKE_PREFIX_PATH=$HOME/.local to your project
 ```
 
 単一ヘッダなので、`include/njson.hpp` をコピーし、`-std=c++26 -freflection` を付けてコンパイルする方法でも使えます。

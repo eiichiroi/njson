@@ -30,7 +30,7 @@ Other formats (CBOR, YAML and so on), JSON Pointer, JSON Patch and JMESPath are 
 | `njson::parse_as<T>(text)` | JSON text | struct `T` |
 | `njson::from_json<T>(json)` | `Json` | struct `T` |
 | `njson::to_json(value)` | struct | `Json` |
-| `json.dump()` | `Json` | JSON text |
+| `json.dump()` | `Json` | JSON text (`dump(2)` indents by 2 spaces) |
 | `njson::schema_of<T>()` | type `T` | JSON Schema as `Json` |
 
 The first three can fail and return a `std::expected`.
@@ -65,6 +65,20 @@ if (args) {
 
 Members can be `bool`, numbers, `std::string`, enums, `std::optional`, `std::vector`, `std::array`, `std::map` and
 `std::unordered_map` with string keys, other structs, and `njson::Json` for anything else.
+
+When a key or an enum value is not a valid C++ name, set the JSON name with `njson::Name`. It is used for reading, writing
+and the schema:
+
+```cpp
+enum class Effort { low, extra_high [[=njson::Name("extra-high")]] };
+
+struct Options {
+    [[=njson::Name("class")]] std::string class_name;
+    Effort effort = Effort::low;
+};
+
+njson::to_json(Options{"a", Effort::extra_high}).dump();    // {"class":"a","effort":"extra-high"}
+```
 
 Use `from_json` when the type depends on another part of the JSON, as with the arguments of a tool call:
 
@@ -188,7 +202,9 @@ std::print("{}", chunk["choices"][0]["delta"]["content"].as_string());    // Hel
 - Nesting is limited to 64 levels when parsing. `dump()` has no limit.
 - Strings are UTF-8. Invalid bytes are a parse error, and `dump()` writes U+FFFD (�) in place of each one.
 - NaN and infinity are written as `null`.
-- Structs with base classes, C array members and schemas for recursive structs do not compile.
+- Base classes must be plain structs too. Their members come first, in the same JSON object.
+- `char` arrays are strings, and other C arrays need the exact number of elements, like `std::array`.
+- Schemas for recursive structs do not compile.
 - Clang 23 does not compile it, because it does not support C++26 reflection.
 
 ## Build and test
@@ -215,8 +231,15 @@ These targets exist when clang-format is found while configuring.
 ## Use from another CMake project
 
 ```cmake
-add_subdirectory(njson)
+add_subdirectory(njson)  # or find_package(njson 0.1 REQUIRED) after installing it
 target_link_libraries(my_app PRIVATE njson::njson)
+```
+
+To install it, run these in this repository:
+
+```sh
+cmake -B build -DCMAKE_CXX_COMPILER=g++-16 -DNJSON_BUILD_TESTS=OFF
+cmake --install build --prefix ~/.local  # then pass -DCMAKE_PREFIX_PATH=$HOME/.local to your project
 ```
 
 The library is a single header, so copying `include/njson.hpp` and compiling with `-std=c++26 -freflection` works too.

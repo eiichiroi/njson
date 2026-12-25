@@ -10,7 +10,7 @@
 //   njson::from_json<Args>(j)   Json   -> std::expected<Args, ParseError>
 //   njson::to_json(args)        struct -> Json
 //   njson::schema_of<Args>()    type   -> JSON Schema (Json)
-//   j.dump()                    Json   -> string
+//   j.dump(), j.dump(2)         Json   -> string, on one line or indented by 2 spaces
 //
 // Requires GCC 16 or later with -std=c++26 -freflection
 //
@@ -25,6 +25,7 @@
 #error "njson needs C++26 reflection: use GCC 16 or later with -std=c++26 -freflection"
 #endif
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -38,6 +39,7 @@
 #include <map>
 #include <meta>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -183,15 +185,17 @@ public:
         auto fit = [](auto n) { return std::in_range<T>(n) ? std::optional(static_cast<T>(n)) : std::nullopt; };
         if (auto* i = get_if<std::int64_t>()) return fit(*i);
         if (auto* u = get_if<std::uint64_t>()) return fit(*u);
-        if (auto* d = get_if<double>(); d && *d >= -0x1p63 && *d < 0x1p63 && std::trunc(*d) == *d) {
-            return fit(static_cast<std::int64_t>(*d));
+        if (auto* d = get_if<double>(); d && std::trunc(*d) == *d) {
+            if (*d >= -0x1p63 && *d < 0x1p63) return fit(static_cast<std::int64_t>(*d));
+            if (*d > 0 && *d < 0x1p64) return fit(static_cast<std::uint64_t>(*d));
         }
         return std::nullopt;
     }
 
-    std::string dump() const {
+    // One line by default. With an indent, puts each value on its own line, indented by that many spaces per level.
+    std::string dump(int indent = 0) const {
         std::string out;
-        write(out);
+        write(out, indent, 0);
         return out;
     }
 
@@ -220,7 +224,7 @@ private:
         return value;
     }
 
-    void write(std::string& out) const;
+    void write(std::string& out, int indent, int depth) const;
 };
 
 // JsonObject is defined here because it needs the complete Json
@@ -310,7 +314,23 @@ inline void write_number(std::string& out, auto n) {
 
 }  // namespace detail
 
-inline void Json::write(std::string& out) const {
+inline void Json::write(std::string& out, int indent, int depth) const {
+    auto new_line = [&](int level) {
+        if (indent <= 0) return;
+        out += '\n';
+        out.append(static_cast<std::size_t>(indent) * static_cast<std::size_t>(level), ' ');
+    };
+    auto write_list = [&](char open, const auto& items, char close, auto write_item) {
+        out += open;
+        for (bool first = true; const auto& item : items) {
+            if (!std::exchange(first, false)) out += ',';
+            new_line(depth + 1);
+            write_item(item);
+        }
+        if (!items.empty()) new_line(depth);
+        out += close;
+    };
+
     if (auto* b = get_if<bool>()) {
         out += *b ? "true" : "false";
     } else if (auto* i = get_if<std::int64_t>()) {
@@ -322,21 +342,13 @@ inline void Json::write(std::string& out) const {
     } else if (auto* s = get_if<std::string>()) {
         detail::write_string(out, *s);
     } else if (auto* array = get_if<JsonArray>()) {
-        out += '[';
-        for (bool first = true; const Json& item : *array) {
-            if (!std::exchange(first, false)) out += ',';
-            item.write(out);
-        }
-        out += ']';
+        write_list('[', *array, ']', [&](const Json& item) { item.write(out, indent, depth + 1); });
     } else if (auto* object = get_if<JsonObject>()) {
-        out += '{';
-        for (bool first = true; const auto& [key, value] : *object) {
-            if (!std::exchange(first, false)) out += ',';
-            detail::write_string(out, key);
-            out += ':';
-            value.write(out);
-        }
-        out += '}';
+        write_list('{', *object, '}', [&](const JsonObject::Member& member) {
+            detail::write_string(out, member.first);
+            out += indent > 0 ? ": " : ":";
+            member.second.write(out, indent, depth + 1);
+        });
     } else {
         out += "null";
     }
@@ -599,6 +611,14 @@ struct Description {
     consteval Description(std::string_view s) : text(std::define_static_string(s)) {}
 };
 
+// Annotation that sets the name used in JSON, for names that C++ does not allow. Works on members and enumerators.
+//   [[=njson::Name("class")]] std::string class_name;
+//   enum class Effort { low, extra_high [[=njson::Name("extra-high")]] };
+struct Name {
+    const char* text;
+    consteval Name(std::string_view s) : text(std::define_static_string(s)) {}
+};
+
 namespace detail {
 
 // Whether T is some Template<...>, for example is_specialization<T>(^^std::vector)
@@ -613,7 +633,9 @@ concept Optional = is_specialization<T>(^^std::optional);
 template <class T>
 concept Vector = is_specialization<T>(^^std::vector);
 template <class T>
-concept Array = is_specialization<T>(^^std::array);
+concept Array = is_specialization<T>(^^std::array) || std::is_bounded_array_v<T>;
+template <class T>
+concept CharArray = std::is_bounded_array_v<T> && std::same_as<std::remove_extent_t<T>, char>;  // a string
 template <class T>
 concept StringMap = (is_specialization<T>(^^std::map) || is_specialization<T>(^^std::unordered_map)) &&
                     std::same_as<typename T::key_type, std::string>;
@@ -625,16 +647,64 @@ concept Struct = std::is_class_v<T> && std::is_aggregate_v<T>;
 template <class T>
 inline constexpr bool unsupported = false;  // makes static_assert depend on T, so the error names the type
 
+// Element type of a vector, std::array or C array
+template <class T>
+struct ElementOf {
+    using type = typename T::value_type;
+};
+template <class T, std::size_t N>
+struct ElementOf<T[N]> {
+    using type = T;
+};
+template <class T>
+using Element = typename ElementOf<T>::type;
+
+template <Array T>
+inline constexpr std::size_t array_size = std::tuple_size_v<T>;
+template <class T, std::size_t N>
+inline constexpr std::size_t array_size<T[N]> = N;
+
+// Name of a member or an enumerator in JSON
+consteval std::string_view json_name(std::meta::info entity) {
+    const auto names = std::meta::annotations_of_with_type(entity, ^^Name);
+    return names.empty() ? std::meta::identifier_of(entity) : std::meta::extract<Name>(names[0]).text;
+}
+
+consteval bool has_duplicate_names(std::span<const std::meta::info> entities) {
+    for (std::size_t i = 0; i < entities.size(); ++i) {
+        for (std::size_t k = 0; k < i; ++k) {
+            if (json_name(entities[i]) == json_name(entities[k])) return true;
+        }
+    }
+    return false;
+}
+
+// Members of the base classes first, in the order they are laid out
+template <Struct T>
+consteval std::vector<std::meta::info> all_members() {
+    constexpr auto access = std::meta::access_context::unprivileged();
+    std::vector<std::meta::info> all;
+    template for (constexpr auto base : std::define_static_array(std::meta::bases_of(^^T, access))) {
+        using Base = typename[:std::meta::type_of(base):];
+        static_assert(Struct<Base>, "njson: a base class must be a plain struct too");
+        all.append_range(all_members<Base>());
+    }
+    all.append_range(std::meta::nonstatic_data_members_of(^^T, access));
+    return all;
+}
+
 // Members of a struct and enumerators of an enum, as static arrays that template for can iterate.
 template <Struct T>
 consteval auto members() {
-    constexpr auto access = std::meta::access_context::unprivileged();
-    static_assert(std::meta::bases_of(^^T, access).empty(), "njson: structs with base classes are not supported");
-    return std::define_static_array(std::meta::nonstatic_data_members_of(^^T, access));
+    constexpr auto all = std::define_static_array(all_members<T>());
+    static_assert(!has_duplicate_names(all), "njson: two members have the same name in JSON");
+    return all;
 }
 template <Enum E>
 consteval auto enumerators() {
-    return std::define_static_array(std::meta::enumerators_of(^^E));
+    constexpr auto all = std::define_static_array(std::meta::enumerators_of(^^E));
+    static_assert(!has_duplicate_names(all), "njson: two enumerators have the same name in JSON");
+    return all;
 }
 
 // Wide enough for every value of the enum, whatever its underlying type is (including char and bool)
@@ -661,10 +731,13 @@ void add_description(JsonObject& schema) {
 
 // ───────────────────────────── C++ values <-> Json ─────────────────────────────
 
+// Calls that pass a value of the user's type are qualified (njson::, detail::). Otherwise a function with the same name
+// in the user's namespace could be called instead.
+
 template <detail::Enum E>
 std::optional<std::string_view> enum_to_string(E value) {
     template for (constexpr auto e : detail::enumerators<E>()) {
-        if (value == [:e:]) return std::meta::identifier_of(e);
+        if (value == [:e:]) return detail::json_name(e);
     }
     return std::nullopt;
 }
@@ -672,27 +745,30 @@ std::optional<std::string_view> enum_to_string(E value) {
 template <detail::Enum E>
 std::optional<E> enum_from_string(std::string_view name) {
     template for (constexpr auto e : detail::enumerators<E>()) {
-        if (name == std::meta::identifier_of(e)) return [:e:];
+        if (name == detail::json_name(e)) return [:e:];
     }
     return std::nullopt;
 }
 
 template <class T>
 Json to_json(const T& value) {
-    if constexpr (std::constructible_from<Json, const T&>) {  // bool, numbers, strings, Json itself
+    if constexpr (detail::CharArray<T>) {  // up to the null character, if there is one
+        const std::string_view text(value, std::size(value));
+        return text.substr(0, text.find('\0'));
+    } else if constexpr (std::constructible_from<Json, const T&>) {  // bool, numbers, strings, Json itself
         return Json(value);
     } else if constexpr (detail::Enum<T>) {  // values without a name are written as numbers
-        auto name = enum_to_string(value);
+        auto name = njson::enum_to_string(value);
         return name ? Json(*name) : Json(static_cast<detail::EnumNumber<T>>(value));
     } else if constexpr (detail::Optional<T>) {
-        return value ? to_json(*value) : Json();
+        return value ? njson::to_json(*value) : Json();
     } else if constexpr (detail::Vector<T> || detail::Array<T>) {
         JsonArray array;
-        for (const typename T::value_type& item : value) array.push_back(to_json(item));
+        for (const detail::Element<T>& item : value) array.push_back(njson::to_json(item));
         return array;
     } else if constexpr (detail::StringMap<T>) {
         std::vector<JsonObject::Member> members;
-        for (const auto& [key, item] : value) members.emplace_back(key, to_json(item));
+        for (const auto& [key, item] : value) members.emplace_back(key, njson::to_json(item));
         return JsonObject(std::move(members));
     } else if constexpr (detail::Struct<T>) {
         std::vector<JsonObject::Member> members;
@@ -701,7 +777,7 @@ Json to_json(const T& value) {
             if constexpr (detail::Optional<detail::MemberType<member>>) {
                 if (!field) continue;  // nullopt omits the key
             }
-            members.emplace_back(std::meta::identifier_of(member), to_json(field));
+            members.emplace_back(detail::json_name(member), njson::to_json(field));
         }
         return JsonObject(std::move(members));
     } else {
@@ -745,6 +821,34 @@ bool read_enum(const Json& j, E& out, ReadError& error) {
 }
 
 template <class T>
+bool read(const Json& j, T& out, ReadError& error);
+
+// Replaces the default value of a member or an element. C arrays cannot be assigned, so their elements are replaced.
+template <class T>
+bool replace(const Json& j, T& out, ReadError& error) {
+    if constexpr (std::is_bounded_array_v<T>) {
+        return detail::read(j, out, error);
+    } else {
+        T value{};
+        if (!detail::read(j, value, error)) return false;
+        out = std::move(value);
+        return true;
+    }
+}
+
+template <std::meta::info Member, class T>
+bool read_member(const Json& j, T& out, ReadError& error) {
+    if constexpr (std::meta::is_bit_field(Member)) {  // no reference can be bound to it, and it may be too narrow
+        MemberType<Member> value{};
+        if (!detail::read(j, value, error)) return false;
+        out.[:Member:] = value;
+        return out.[:Member:] == value || error.fail("value does not fit in the bit-field");
+    } else {
+        return detail::replace(j, out.[:Member:], error);
+    }
+}
+
+template <class T>
 bool read(const Json& j, T& out, ReadError& error) {
     if constexpr (std::same_as<T, Json>) {
         out = j;
@@ -761,40 +865,47 @@ bool read(const Json& j, T& out, ReadError& error) {
         if (std::abs(j.as_double()) > std::numeric_limits<T>::max()) return error.fail("number out of range");
         out = static_cast<T>(j.as_double());
     } else if constexpr (Enum<T>) {
-        return read_enum(j, out, error);
+        return detail::read_enum(j, out, error);
     } else if constexpr (Optional<T>) {
         if (j.is_null()) out.reset();
-        else return read(j, out.emplace(), error);
+        else return detail::read(j, out.emplace(), error);
     } else if constexpr (Vector<T>) {
         if (!j.is_array()) return error.fail("expected array");
         for (std::size_t i = 0; i < j.as_array().size(); ++i) {
-            typename T::value_type item{};
-            if (!read(j[i], item, error)) return error.inside(std::format("[{}]", i));
+            Element<T> item{};
+            if (!detail::read(j[i], item, error)) return error.inside(std::format("[{}]", i));
             out.push_back(std::move(item));
         }
+    } else if constexpr (CharArray<T>) {  // leaves room for the null character at the end
+        if (!j.is_string()) return error.fail("expected string");
+        const std::string& text = j.as_string();
+        if (text.size() >= std::size(out)) {
+            return error.fail(std::format("expected at most {} bytes, got {}", std::size(out) - 1, text.size()));
+        }
+        if (text.contains('\0')) return error.fail("null character in a char array");
+        std::ranges::fill(out, '\0');
+        std::ranges::copy(text, out);
     } else if constexpr (Array<T>) {
         if (!j.is_array()) return error.fail("expected array");
-        if (j.as_array().size() != out.size()) {
-            return error.fail(std::format("expected {} elements, got {}", out.size(), j.as_array().size()));
+        if (j.as_array().size() != std::size(out)) {
+            return error.fail(std::format("expected {} elements, got {}", std::size(out), j.as_array().size()));
         }
-        for (std::size_t i = 0; i < out.size(); ++i) {
-            if (!read(j[i], out[i], error)) return error.inside(std::format("[{}]", i));
+        for (std::size_t i = 0; i < std::size(out); ++i) {
+            if (!detail::replace(j[i], out[i], error)) return error.inside(std::format("[{}]", i));
         }
     } else if constexpr (StringMap<T>) {
         if (!j.is_object()) return error.fail("expected object");
         for (const auto& [key, value] : j.as_object()) {
             typename T::mapped_type item{};
-            if (!read(value, item, error)) return error.inside("." + key);
+            if (!detail::read(value, item, error)) return error.inside("." + key);
             out.insert_or_assign(key, std::move(item));
         }
     } else if constexpr (Struct<T>) {  // keys the struct does not have are ignored
         if (!j.is_object()) return error.fail("expected object");
         template for (constexpr auto member : members<T>()) {
-            constexpr std::string_view name = std::meta::identifier_of(member);
+            constexpr std::string_view name = detail::json_name(member);
             if (const Json* value = j.as_object().find(name)) {
-                MemberType<member> field{};
-                if (!read(*value, field, error)) return error.inside(std::format(".{}", name));
-                out.[:member:] = std::move(field);
+                if (!detail::read_member<member>(*value, out, error)) return error.inside(std::format(".{}", name));
             } else if constexpr (Optional<MemberType<member>>) {
                 out.[:member:].reset();  // a missing key means nullopt, even with a default value
             } else if constexpr (!may_be_missing<member>) {
@@ -843,22 +954,21 @@ JsonObject schema() {
         return object;
     } else if constexpr (std::floating_point<T>) {
         return {{"type", "number"}};
-    } else if constexpr (std::same_as<T, std::string>) {
+    } else if constexpr (std::same_as<T, std::string> || CharArray<T>) {
         return {{"type", "string"}};
     } else if constexpr (Enum<T>) {
         JsonArray names;
-        template for (constexpr auto e : enumerators<T>()) names.push_back(std::meta::identifier_of(e));
+        template for (constexpr auto e : enumerators<T>()) names.push_back(json_name(e));
         return {{"type", "string"}, {"enum", std::move(names)}};
     } else if constexpr (Optional<T>) {  // shown as optional by leaving it out of required
         return schema<typename T::value_type, Parents...>();
-    } else if constexpr (Vector<T>) {
-        return {{"type", "array"}, {"items", schema<typename T::value_type, Parents...>()}};
-    } else if constexpr (Array<T>) {
-        constexpr std::size_t size = std::tuple_size_v<T>;
-        return {{"type", "array"},
-                {"items", schema<typename T::value_type, Parents...>()},
-                {"minItems", size},
-                {"maxItems", size}};
+    } else if constexpr (Vector<T> || Array<T>) {
+        JsonObject object{{"type", "array"}, {"items", schema<Element<T>, Parents...>()}};
+        if constexpr (Array<T>) {
+            object.set("minItems", array_size<T>);
+            object.set("maxItems", array_size<T>);
+        }
+        return object;
     } else if constexpr (StringMap<T>) {
         return {{"type", "object"}, {"additionalProperties", schema<typename T::mapped_type, Parents...>()}};
     } else if constexpr (Struct<T>) {
@@ -868,7 +978,7 @@ JsonObject schema() {
         JsonObject properties;
         JsonArray required;
         template for (constexpr auto member : members<T>()) {
-            const std::string name(std::meta::identifier_of(member));
+            const std::string name(json_name(member));
             JsonObject property = schema<MemberType<member>, T, Parents...>();
             add_description<member>(property);
             properties.set(name, std::move(property));

@@ -25,3 +25,9 @@ jobs:
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Test find_package
+        run: |
+          cmake --install build --prefix "$PWD/build/prefix"
+          cmake -S tests/find_package -B build/consumer -DCMAKE_PREFIX_PATH="$PWD/build/prefix"
+          cmake --build build/consumer
+          build/consumer/consumer

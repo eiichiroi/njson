@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
-project(njson LANGUAGES CXX)
+project(njson VERSION 0.1.0 LANGUAGES CXX)
+include(GNUInstallDirs)
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
   message(FATAL_ERROR "njson needs GCC 16 or later for C++26 reflection, found ${CMAKE_CXX_COMPILER_VERSION}. "
@@ -9,9 +10,22 @@ endif()
 # Header-only: linking to njson::njson sets the include path and the compiler flags.
 add_library(njson INTERFACE)
 add_library(njson::njson ALIAS njson)
-target_include_directories(njson INTERFACE include)
+target_include_directories(njson INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+                                           $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 # -std is passed directly because older CMake versions do not know cxx_std_26 for GCC.
 target_compile_options(njson INTERFACE -std=c++26 -freflection)
+
+# "cmake --install" puts the header and the files for find_package(njson) in place.
+option(NJSON_INSTALL "Install njson" ${PROJECT_IS_TOP_LEVEL})
+if(NJSON_INSTALL)
+  include(CMakePackageConfigHelpers)
+  set(NJSON_CMAKE_DIR ${CMAKE_INSTALL_DATADIR}/cmake/njson)
+  write_basic_package_version_file(njsonConfigVersion.cmake COMPATIBILITY SameMinorVersion ARCH_INDEPENDENT)
+  install(TARGETS njson EXPORT njson)
+  install(EXPORT njson NAMESPACE njson:: FILE njsonConfig.cmake DESTINATION ${NJSON_CMAKE_DIR})
+  install(FILES include/njson.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/njsonConfigVersion.cmake DESTINATION ${NJSON_CMAKE_DIR})
+endif()
 
 option(NJSON_BUILD_TESTS "Build the njson tests and example" ${PROJECT_IS_TOP_LEVEL})
 if(NJSON_BUILD_TESTS)

@@ -322,6 +322,13 @@ void test_structs() {
     CHECK(a && njson::to_json(*a).dump() == arrays);
     CHECK(njson::parse_as<std::array<int, 0>>("[]").has_value());
 
+    // The order of the keys is not fixed, so compare the values and not the text
+    using Counts = std::unordered_map<std::string, int>;
+    const Counts counts = {{"a", 1}, {"b", 2}, {"c", 3}};
+    CHECK(njson::from_json<Counts>(njson::to_json(counts)) == counts);
+    CHECK(njson::parse_as<Counts>(R"({"a":1,"b":2,"c":3})") == counts);
+    CHECK(njson::schema_of<Counts>().dump() == R"({"type":"object","additionalProperties":{"type":"integer"}})");
+
     CHECK(njson::to_json(std::vector<bool>{true, false}).dump() == "[true,false]");
     CHECK(njson::parse_as<std::vector<bool>>("[true,false]") == std::vector<bool>{true, false});
     CHECK(njson::to_json(std::vector<std::optional<int>>{1, std::nullopt}).dump() == "[1,null]");
@@ -342,6 +349,8 @@ void test_struct_errors() {
     CHECK(!njson::parse_as<std::int8_t>("128"));
     CHECK(!njson::parse_as<unsigned>("-1"));
     CHECK(njson::parse_as<int>("1e2") == 100);
+    CHECK(njson::parse_as<std::uint64_t>("1e19") == 10000000000000000000u);
+    CHECK(!njson::parse_as<std::uint64_t>("1e20") && !njson::parse_as<std::int64_t>("1e19"));
     CHECK(!njson::parse_as<int>("1.5"));
     CHECK(!njson::parse_as<std::int64_t>("9223372036854775808"));
     CHECK(!njson::parse_as<float>("1e300"));
@@ -428,6 +437,205 @@ void test_schema() {
     CHECK(njson::schema_of<Outer>()["properties"]["inner"]["properties"]["name"]["type"].as_string() == "string");
 }
 
+void test_pretty_dump() {
+    const njson::Json j = *njson::parse(R"({"a":[1,{"b":null}],"empty":[{},[]],"s":"x\ny"})");
+    CHECK(j.dump(2) == R"({
+  "a": [
+    1,
+    {
+      "b": null
+    }
+  ],
+  "empty": [
+    {},
+    []
+  ],
+  "s": "x\ny"
+})");
+    CHECK(j.dump(0) == j.dump() && j.dump(-1) == j.dump());
+    CHECK(*njson::parse(j.dump(4)) == j);
+    CHECK(njson::Json(1).dump(2) == "1" && njson::Json(njson::JsonArray()).dump(2) == "[]");
+}
+
+struct Item {
+    int x = 1;
+    std::vector<int> list = {7};
+};
+
+struct CArrays {
+    int pair[2];
+    bool grid[2][3];
+    char name[4] = "abc";
+    Item items[2] = {{5, {5}}, {6, {6}}};
+};
+
+void test_c_arrays() {
+    const std::string text =
+        R"({"pair":[1,2],"grid":[[true,false,true],[false,true,false]],"name":"xy","items":[{"x":3,"list":[4]},{"x":1,"list":[7]}]})";
+    auto a = njson::parse_as<CArrays>(text);
+    CHECK(a && a->pair[1] == 2 && a->grid[1][1] && !a->grid[1][2] && std::string_view(a->name) == "xy");
+    CHECK(a && njson::to_json(*a).dump() == text);
+
+    // A missing array keeps its default. A present one replaces it, including the defaults of its elements.
+    a = njson::parse_as<CArrays>(R"({"pair":[1,2],"grid":[[true,true,true],[true,true,true]]})");
+    CHECK(a && std::string_view(a->name) == "abc" && a->items[1].x == 6);
+    a = njson::parse_as<CArrays>(
+        R"({"pair":[1,2],"grid":[[true,true,true],[true,true,true]],"items":[{},{"list":[]}]})");
+    CHECK(a && a->items[0].x == 1 && a->items[0].list == std::vector{7} && a->items[1].list.empty());
+
+    auto error = [](std::string_view member) {
+        auto result = njson::parse_as<CArrays>(std::format(R"({{"pair":[1,2],{}}})", member));
+        return result ? "" : result.error().message;
+    };
+    CHECK(error(R"("grid":[[true,true,true],[true]])") == "grid[1]: expected 3 elements, got 1");
+    CHECK(error(R"("grid":[[true,true,true],[true,true,3]])") == "grid[1][2]: expected boolean");
+    CHECK(error(R"("name":"abcd")").starts_with("grid: missing"));
+
+    struct Name {
+        char name[4];
+    };
+    auto name_error = [](std::string_view value) {
+        auto result = njson::parse_as<Name>(std::format(R"({{"name":{}}})", value));
+        return result ? "" : result.error().message;
+    };
+    CHECK(name_error(R"("abc")") == "" && name_error(R"("")") == "");
+    CHECK(name_error(R"("abcd")") == "name: expected at most 3 bytes, got 4");
+    CHECK(name_error(R"("a\u0000b")") == "name: null character in a char array");
+    CHECK(name_error("1") == "name: expected string");
+    const Name full = {{'a', 'b', 'c', 'd'}};  // no null character at the end
+    CHECK(njson::to_json(full).dump() == R"({"name":"abcd"})");
+    CHECK(njson::to_json("literal").dump() == R"("literal")");
+
+    CHECK(
+        njson::schema_of<CArrays>()["properties"]["grid"].dump() ==
+        R"({"type":"array","items":{"type":"array","items":{"type":"boolean"},"minItems":3,"maxItems":3},"minItems":2,"maxItems":2})");
+    CHECK(njson::schema_of<CArrays>()["properties"]["name"]["type"].as_string() == "string");
+}
+
+struct Base {
+    [[= njson::Description("Identifier")]] int id;
+    std::optional<std::string> note;
+};
+struct Mixin {
+    bool on = true;
+};
+struct Middle : Base {
+    int level;
+};
+struct[[= njson::Description("Derived")]] Derived : Middle, Mixin {
+    std::string name;
+};
+
+void test_base_classes() {
+    auto d = njson::parse_as<Derived>(R"({"name":"n","level":2,"id":1})");
+    CHECK(d && d->id == 1 && d->level == 2 && d->on && d->name == "n" && !d->note);
+    CHECK(d && njson::to_json(*d).dump() == R"({"id":1,"level":2,"on":true,"name":"n"})");
+
+    d = njson::parse_as<Derived>(R"({"name":"n","level":2})");
+    CHECK(!d && d.error().message == "id: missing required field");
+
+    const auto expected = njson::parse(R"({
+        "type": "object",
+        "description": "Derived",
+        "properties": {
+            "id": {"type": "integer", "description": "Identifier"},
+            "note": {"type": "string"},
+            "level": {"type": "integer"},
+            "on": {"type": "boolean"},
+            "name": {"type": "string"}
+        },
+        "required": ["id", "level", "name"],
+        "additionalProperties": false
+    })");
+    CHECK(njson::schema_of<Derived>() == expected);
+}
+
+struct BitFields {
+    unsigned a : 3;
+    int b : 3;
+    bool c : 1;
+    Mode mode : 2;
+};
+
+void test_bit_fields() {
+    const std::string text = R"({"a":7,"b":-4,"c":true,"mode":"workspace_write"})";
+    auto f = njson::parse_as<BitFields>(text);
+    CHECK(f && f->a == 7 && f->b == -4 && f->c && f->mode == Mode::workspace_write);
+    CHECK(f && njson::to_json(*f).dump() == text);
+    f = njson::parse_as<BitFields>(R"({"a":8,"b":0,"c":true,"mode":"read_only"})");
+    CHECK(!f && f.error().message == "a: value does not fit in the bit-field");
+}
+
+enum class Effort { low, extra_high[[= njson::Name("extra-high")]] };
+
+struct Renamed {
+    [[= njson::Name("class")]][[= njson::Description("Kind of item")]] std::string class_name;
+    [[= njson::Name("x-id")]] std::optional<int> id;
+    Effort effort = Effort::low;
+};
+
+void test_names() {
+    const std::string text = R"({"class":"c","x-id":7,"effort":"extra-high"})";
+    auto r = njson::parse_as<Renamed>(text);
+    CHECK(r && r->class_name == "c" && r->id == 7 && r->effort == Effort::extra_high);
+    CHECK(r && njson::to_json(*r).dump() == text);
+
+    // The C++ name is not accepted, and errors show the JSON name
+    r = njson::parse_as<Renamed>(R"({"class_name":"c"})");
+    CHECK(!r && r.error().message == "class: missing required field");
+    r = njson::parse_as<Renamed>(R"({"class":"c","x-id":"7"})");
+    CHECK(!r && r.error().message == "x-id: expected integer");
+
+    CHECK(njson::enum_to_string(Effort::extra_high) == "extra-high");
+    CHECK(njson::enum_from_string<Effort>("extra-high") == Effort::extra_high);
+    CHECK(!njson::enum_from_string<Effort>("extra_high"));
+
+    const auto expected = njson::parse(R"({
+        "type": "object",
+        "properties": {
+            "class": {"type": "string", "description": "Kind of item"},
+            "x-id": {"type": "integer"},
+            "effort": {"type": "string", "enum": ["low", "extra-high"]}
+        },
+        "required": ["class"],
+        "additionalProperties": false
+    })");
+    CHECK(njson::schema_of<Renamed>() == expected);
+}
+
+// Functions in the namespace of a type that must not be called instead of the ones in njson
+namespace lookup {
+struct Point {
+    int x;
+};
+enum class Color { red };
+struct Shape {
+    Point point;
+    std::vector<Point> points;
+    Color color;
+};
+std::string to_json(const Point&) { return "wrong"; }
+std::string enum_to_string(Color) { return "wrong"; }
+template <class... T>
+bool read(const Json&, Point&, T&&...) {
+    return false;
+}
+template <class... T>
+bool replace(const Json&, Point&, T&&...) {
+    return false;
+}
+}  // namespace lookup
+
+void test_name_lookup() {
+    const std::string text = R"({"point":{"x":1},"points":[{"x":2}],"color":"red"})";
+    auto shape = njson::parse_as<lookup::Shape>(text);
+    CHECK(shape && shape->point.x == 1 && shape->points[0].x == 2);
+    CHECK(shape && njson::to_json(*shape).dump() == text);
+    CHECK(to_json(lookup::Point{1}) == "wrong" && enum_to_string(lookup::Color::red) == "wrong");
+    lookup::Point point{};
+    CHECK(!read(Json(), point) && !replace(Json(), point));
+}
+
 }  // namespace
 
 int main() {
@@ -443,6 +651,12 @@ int main() {
     test_struct_errors();
     test_enums();
     test_schema();
+    test_pretty_dump();
+    test_c_arrays();
+    test_base_classes();
+    test_bit_fields();
+    test_names();
+    test_name_lookup();
     std::println("{} checks, {} failed", checks, failures);
     return failures == 0 ? 0 : 1;
 }
