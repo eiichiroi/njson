@@ -187,6 +187,7 @@ format). It runs without a network, on canned responses.
 - Describe tools with `schema_of`, and build the request with `to_json`
 - Check for an API error with chained access, then read the response with `from_json`
 - Read the tool arguments, which are JSON text inside a string, with `parse_as`
+- Keep the messages of the model as `Json` in the history, so that fields you do not read are sent back too
 - Send errors in the arguments back to the model as text, so that it can try again
 
 For streamed responses, chained access is usually enough:
