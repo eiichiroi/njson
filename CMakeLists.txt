@@ -30,10 +30,22 @@ endif()
 option(NJSON_BUILD_TESTS "Build the njson tests and example" ${PROJECT_IS_TOP_LEVEL})
 if(NJSON_BUILD_TESTS)
   enable_testing()
+
+  # Uses an installed GoogleTest if there is one, and downloads it otherwise.
+  include(FetchContent)
+  FetchContent_Declare(googletest
+    URL https://github.com/google/googletest/archive/refs/tags/v1.18.0.tar.gz
+    URL_HASH SHA256=6e3191c1455468b3fc35a417fb565c1c5071aee1b7e7f85e30cf48a98d37d8b5
+    FIND_PACKAGE_ARGS NAMES GTest)
+  set(INSTALL_GTEST OFF)
+  set(BUILD_GMOCK OFF)
+  FetchContent_MakeAvailable(googletest)
+  include(GoogleTest)
+
   add_executable(njson_test tests/njson_test.cpp)
-  target_link_libraries(njson_test PRIVATE njson::njson)
+  target_link_libraries(njson_test PRIVATE njson::njson GTest::gtest_main)
   target_compile_options(njson_test PRIVATE -Wall -Wextra)
-  add_test(NAME njson_test COMMAND njson_test)
+  gtest_discover_tests(njson_test)
 
   # The example runs without a network, so it is built and run as a test to keep it working.
   add_executable(chat_completion examples/chat_completion.cpp)

@@ -208,6 +208,8 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+テストには [GoogleTest](https://github.com/google/googletest) を使います。インストール済みのものがあればそれを使い、なければダウンロードします。一部だけ実行するには `build/njson_test --gtest_filter='Struct.*'` とします。
+
 ## 整形
 
 コミットの前に clang-format(18 以降)で整形してください。スタイルは `.clang-format` にあります。

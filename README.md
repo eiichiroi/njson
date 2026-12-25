@@ -217,6 +217,9 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+The tests use [GoogleTest](https://github.com/google/googletest). An installed one is used if CMake finds it, and it is
+downloaded otherwise. To run some of the tests, use `build/njson_test --gtest_filter='Struct.*'`.
+
 ## Format
 
 Run clang-format 18 or later before committing. The style is in `.clang-format`.
