@@ -1,0 +1,151 @@
+# njson
+
+[English](README.md) | 日本語
+
+C++26 の静的リフレクションを使った、単一ヘッダの小さな JSON ライブラリです。
+
+普通の構造体を、マクロも登録もなしで JSON と相互に変換できます。同じ構造体から、LLM の Tool Calling 用の JSON Schema も作れます。それ以外は最小限に抑え、ヘッダを上から下まで読めるようにしています。
+
+## 設計方針
+
+| 領域 | 方針 |
+| --- | --- |
+| フォーマット | 純粋な JSON(RFC 8259)のみ |
+| パフォーマンス | 標準ライブラリ(`std::from_chars` / `std::to_chars`)任せ。SIMD なし |
+| エラー処理 | `std::expected` のみ。例外なし |
+| 動的型(DOM) | `JsonObject`(vector ベースで順序を維持)と、安全なチェーンアクセス |
+| 静的型(構造体) | C++26 リフレクションで `to_json` / `from_json` / `schema_of` を自動生成 |
+
+ほかの形式(CBOR、YAML など)、JSON Pointer、JSON Patch、JMESPath には、あえて対応していません。
+
+## 使い方
+
+### 構造体
+
+```cpp
+#include "njson.hpp"
+
+enum class Mode { read_only, workspace_write };
+
+struct ReadFile {
+    std::string path;
+    std::optional<int> limit;
+    Mode mode = Mode::read_only;
+};
+```
+
+```cpp
+auto args = njson::parse_as<ReadFile>(R"({"path": "a.txt", "mode": "workspace_write"})");
+if (args) {
+    std::println("{}", args->path);                      // a.txt
+    std::println("{}", njson::to_json(*args).dump());    // {"path":"a.txt","mode":"workspace_write"}
+}
+```
+
+- `nullopt` の `std::optional` は JSON に出力しません。キーがなければ `nullopt` として読み込みます。
+- 既定値のあるメンバは、キーがなければ既定値のままです。それ以外のメンバは、キーがないとエラーになります。
+- enum は列挙子の名前で書き出します。組み合わせたフラグのように名前のない値は、数値で書き出します。読み込みでは、その enum に収まる数値をすべて受け付けるので、名前のある値に限りたい場合は値を確認してください。
+- 構造体にないキーは無視します。
+
+メンバに使える型は、`bool`、数値、`std::string`、enum、`std::optional`、`std::vector`、`std::array`、キーが文字列の `std::map` と `std::unordered_map`、ほかの構造体です。それ以外の値には `njson::Json` を使います。
+
+### エラー
+
+```cpp
+auto syntax = njson::parse("[1, 2,, 3]");
+std::println("{}:{} {}", syntax.error().line, syntax.error().column, syntax.error().message);
+// 1:7 unexpected character
+
+auto mismatch = njson::parse_as<ReadFile>(R"({"path": 1})");
+std::println("{}", mismatch.error().message);
+// path: expected string
+```
+
+JSON として正しくても型に合わない場合は、`line` と `column` が 0 になり、メッセージにメンバの名前が入ります。
+
+### 動的な値
+
+```cpp
+const njson::Json j = njson::parse(R"({"user": {"name": "Ann", "tags": ["x", "y"]}})").value_or(nullptr);
+
+j["user"]["name"].as_string();       // "Ann"
+j["user"]["tags"][1].as_string();    // "y"
+j["nobody"]["name"].as_string();     // "" (missing keys and indexes give null)
+j["nobody"].is_null();               // true
+
+njson::JsonObject message{{"role", "user"}, {"content", "Hello"}};
+message.set("content", "Hi");
+njson::Json(message).dump();         // {"role":"user","content":"Hi"}
+```
+
+`operator[]` は読み取り専用です。`as_*` は型が違うと空の値を返すので、区別が必要なときは `is_*` で確認してください。同じキーが複数あるときは、最後のものが優先されます。
+
+### Tool Calling 用の JSON Schema
+
+```cpp
+struct [[=njson::Description("Read a file")]] ReadFileArgs {
+    [[=njson::Description("Path of the file to read")]] std::string path;
+    std::optional<int> limit;
+};
+```
+
+```cpp
+njson::schema_of<ReadFileArgs>().dump();
+```
+
+結果は次のとおりです(読みやすいように整形しています)。
+
+```json
+{
+  "type": "object",
+  "description": "Read a file",
+  "properties": {
+    "path": {"type": "string", "description": "Path of the file to read"},
+    "limit": {"type": "integer"}
+  },
+  "required": ["path"],
+  "additionalProperties": false
+}
+```
+
+### 制限
+
+- 解析できる入れ子は 64 段までです。`dump()` に制限はありません。
+- 文字列は UTF-8 です。不正なバイトは解析時にエラーになり、`dump()` では 1 バイトごとに U+FFFD(�)へ置き換えます。
+- NaN と無限大は `null` として書き出します。
+- 基底クラスを持つ構造体、C 配列のメンバ、再帰する構造体のスキーマ生成は、コンパイルエラーになります。
+- Clang では試していません。
+
+## ビルドとテスト
+
+GCC 16 以降と CMake 3.25 以降が必要です。
+
+```sh
+cmake -B build -DCMAKE_CXX_COMPILER=g++-16
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+## 整形
+
+コミットの前に clang-format(18 以降)で整形してください。スタイルは `.clang-format` にあります。
+
+```sh
+cmake --build build -t format        # ソースを整形する
+cmake --build build -t format-check  # 確認だけ行い、未整形があれば失敗する
+```
+
+これらのターゲットは、CMake の設定時に clang-format が見つかった場合だけ作られます。
+
+## ほかの CMake プロジェクトから使う
+
+```cmake
+add_subdirectory(njson)
+target_link_libraries(my_app PRIVATE njson::njson)
+```
+
+単一ヘッダなので、`include/njson.hpp` をコピーし、`-std=c++26 -freflection` を付けてコンパイルする方法でも使えます。
+
+## ライセンス
+
+MIT です。[LICENSE](LICENSE) を参照してください。

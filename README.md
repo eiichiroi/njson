@@ -1,5 +1,7 @@
 # njson
 
+English | [日本語](README.ja.md)
+
 A small single-header JSON library built on C++26 static reflection.
 
 Plain structs convert to and from JSON without macros or registration, and the same struct gives you the JSON Schema for
