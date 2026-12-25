@@ -1,0 +1,33 @@
+name: Bug report
+description: Something does not compile, crashes, or gives a wrong result
+labels: [bug]
+body:
+  - type: textarea
+    id: code
+    attributes:
+      label: Code to reproduce
+      description: The smallest program that shows the problem, with the JSON it reads
+      render: cpp
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual result
+      description: Include the full compiler error if it does not compile
+    validations:
+      required: true
+  - type: input
+    id: compiler
+    attributes:
+      label: Compiler
+      description: First line of `g++ --version`, and the flags you used
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: njson version
+      description: Tag or commit
+    validations:
+      required: true

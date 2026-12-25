@@ -7,6 +7,9 @@ A small single-header JSON library built on C++26 static reflection.
 Plain structs convert to and from JSON without macros or registration, and the same struct gives you the JSON Schema for
 LLM tool calling. Everything else is kept to a minimum, so that the header can be read from top to bottom.
 
+> **Requires C++26 and GCC 16 or later.** Compile with `-std=c++26 -freflection`. Clang does not work yet, because it does
+> not support C++26 reflection.
+
 ## Design
 
 | Area | Choice |
@@ -186,7 +189,7 @@ std::print("{}", chunk["choices"][0]["delta"]["content"].as_string());    // Hel
 - Strings are UTF-8. Invalid bytes are a parse error, and `dump()` writes U+FFFD (�) in place of each one.
 - NaN and infinity are written as `null`.
 - Structs with base classes, C array members and schemas for recursive structs do not compile.
-- Not tried with Clang.
+- Clang 23 does not compile it, because it does not support C++26 reflection.
 
 ## Build and test
 

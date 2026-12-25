@@ -21,6 +21,10 @@
 //   - Duplicate keys all stay in the DOM. Lookup returns the last one (last wins).
 #pragma once
 
+#ifndef __cpp_impl_reflection
+#error "njson needs C++26 reflection: use GCC 16 or later with -std=c++26 -freflection"
+#endif
+
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -78,10 +82,10 @@ public:
     Json* find(std::string_view key);
     void set(std::string key, Json value);  // overwrites, or adds at the end if missing
 
-    std::size_t size() const { return members_.size(); }
-    bool empty() const { return members_.empty(); }
-    auto begin() const { return members_.begin(); }
-    auto end() const { return members_.end(); }
+    std::size_t size() const;
+    bool empty() const;
+    std::vector<Member>::const_iterator begin() const;
+    std::vector<Member>::const_iterator end() const;
 
     friend bool operator==(const JsonObject& a, const JsonObject& b);
 
@@ -219,8 +223,14 @@ private:
     void write(std::string& out) const;
 };
 
+// JsonObject is defined here because it needs the complete Json
 inline JsonObject::JsonObject(std::initializer_list<Member> members) : members_(members) {}
 inline JsonObject::JsonObject(std::vector<Member> members) : members_(std::move(members)) {}
+
+inline std::size_t JsonObject::size() const { return members_.size(); }
+inline bool JsonObject::empty() const { return members_.empty(); }
+inline std::vector<JsonObject::Member>::const_iterator JsonObject::begin() const { return members_.begin(); }
+inline std::vector<JsonObject::Member>::const_iterator JsonObject::end() const { return members_.end(); }
 
 inline const Json* JsonObject::find(std::string_view key) const {
     for (std::size_t i = members_.size(); i-- > 0;) {
