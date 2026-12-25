@@ -10,6 +10,32 @@ LLM tool calling. Everything else is kept to a minimum, so that the header can b
 > **Requires C++26 and GCC 16 or later.** Compile with `-std=c++26 -freflection`. Clang does not work yet, because it does
 > not support C++26 reflection.
 
+## Example
+
+```cpp
+#include <print>
+
+#include "njson.hpp"
+
+struct User {
+  std::string name;
+  std::vector<std::string> tags;
+};
+
+int main() {
+  const std::string_view text = R"({"name": "Ann", "tags": ["x", "y"]})";
+
+  // Read values directly from the JSON
+  const njson::Json json = njson::parse(text).value_or(nullptr);
+  std::println("{}", json["name"].as_string());  // Ann
+
+  // Or convert it to a struct
+  if (const auto user = njson::parse_as<User>(text)) {
+    std::println("{}", user->tags[1]);  // y
+  }
+}
+```
+
 ## Design
 
 | Area | Choice |
@@ -28,19 +54,72 @@ Other formats (CBOR, YAML and so on), JSON Pointer, JSON Patch and JMESPath are 
 | Function | From | To |
 | --- | --- | --- |
 | `njson::parse(text)` | JSON text | `Json` |
+| `json.dump()` | `Json` | JSON text (`dump(2)` indents by 2 spaces) |
 | `njson::parse_as<T>(text)` | JSON text | struct `T` |
 | `njson::from_json<T>(json)` | `Json` | struct `T` |
 | `njson::to_json(value)` | struct | `Json` |
-| `json.dump()` | `Json` | JSON text (`dump(2)` indents by 2 spaces) |
 | `njson::schema_of<T>()` | type `T` | JSON Schema as `Json` |
 
-The first three can fail and return a `std::expected`.
+`parse`, `parse_as` and `from_json` can fail, and return a `std::expected`.
+
+### Reading and building JSON
+
+`parse` gives a `Json`, which holds any JSON value. Here `value_or(nullptr)` turns a failed parse into null.
+
+```cpp
+const njson::Json j = njson::parse(R"({"user": {"name": "Ann", "tags": ["x", "y"]}})").value_or(nullptr);
+
+j["user"]["name"].as_string();     // "Ann"
+j["user"]["tags"][1].as_string();  // "y"
+j["nobody"]["name"].as_string();   // "" (missing keys and indexes give null)
+j["nobody"].is_null();             // true
+
+for (const njson::Json& tag : j["user"]["tags"].as_array()) {
+  std::println("{}", tag.as_string());  // x, then y
+}
+for (const auto& [key, value] : j["user"].as_object()) {
+  std::println("{}: {}", key, value.dump());  // name: "Ann", then tags: ["x","y"]
+}
+```
+
+Start from a `JsonObject` or an empty `Json` to build JSON:
+
+```cpp
+njson::Json message = njson::JsonObject{{"role", "user"}, {"content", "Hello"}};
+message["content"] = "Hi";
+message["meta"]["id"] = 7;
+message.dump();  // {"role":"user","content":"Hi","meta":{"id":7}}
+```
+
+What `operator[]` does with a missing key depends on `const`:
+
+- On a `const Json`, it returns null and changes nothing. Use this for reading.
+- On a non-const `Json`, it adds the key with a null value, even when you only read it.
+
+Arrays never grow through `operator[]`. On a non-const `Json`, writing to a missing index or to a value of another type has
+no effect. Adding a key invalidates references to the other values of that object, as in `std::vector`.
+
+The `as_*` functions return an empty value when the type differs, so check with `is_*` when the difference matters. If a key
+appears twice, the last one wins.
+
+### Errors
+
+`parse` returns a `std::expected`, which holds either the value or a `ParseError`. Check it before using the value. The
+functions that read structs, `parse_as` and `from_json`, do the same.
+
+```cpp
+std::expected<njson::Json, njson::ParseError> json = njson::parse("[1, 2,, 3]");
+if (!json) {
+  const njson::ParseError& error = json.error();
+  std::println("{}:{} {}", error.line, error.column, error.message);  // 1:7 unexpected character
+}
+```
 
 ### Structs
 
-```cpp
-#include "njson.hpp"
+`parse_as` reads JSON text into a struct, and `to_json` converts it back:
 
+```cpp
 enum class Mode { read_only, workspace_write };
 
 struct ReadFile {
@@ -66,6 +145,16 @@ if (args) {
 
 Members can be `bool`, numbers, `std::string`, enums, `std::optional`, `std::vector`, `std::array`, `std::map` and
 `std::unordered_map` with string keys, other structs, and `njson::Json` for anything else.
+
+When the JSON is valid but does not fit the struct, `line` and `column` of the error are 0 and the message names the
+member:
+
+```cpp
+std::expected<ReadFile, njson::ParseError> args = njson::parse_as<ReadFile>(R"({"path": 1})");
+if (!args) {
+  std::println("{}", args.error().message);  // path: expected string
+}
+```
 
 When a key or an enum value is not a valid C++ name, set the JSON name with `njson::Name`. It is used for reading, writing
 and the schema:
@@ -97,60 +186,6 @@ Enum names are also available on their own:
 njson::enum_to_string(Mode::read_only);      // "read_only" (std::optional<std::string_view>)
 njson::enum_from_string<Mode>("read_only");  // Mode::read_only (std::optional<Mode>)
 ```
-
-### Errors
-
-`parse`, `parse_as` and `from_json` return a `std::expected`, which holds either the value or a `ParseError`. Check it
-before using the value.
-
-```cpp
-std::expected<njson::Json, njson::ParseError> json = njson::parse("[1, 2,, 3]");
-if (!json) {
-  const njson::ParseError& error = json.error();
-  std::println("{}:{} {}", error.line, error.column, error.message);  // 1:7 unexpected character
-}
-
-std::expected<ReadFile, njson::ParseError> args = njson::parse_as<ReadFile>(R"({"path": 1})");
-if (!args) {
-  std::println("{}", args.error().message);  // path: expected string
-}
-```
-
-When the JSON is valid but does not fit the type, `line` and `column` are 0 and the message names the member.
-
-### Dynamic values
-
-```cpp
-const njson::Json j = njson::parse(R"({"user": {"name": "Ann", "tags": ["x", "y"]}})").value_or(nullptr);
-
-j["user"]["name"].as_string();     // "Ann"
-j["user"]["tags"][1].as_string();  // "y"
-j["nobody"]["name"].as_string();   // "" (missing keys and indexes give null)
-j["nobody"].is_null();             // true
-
-for (const njson::Json& tag : j["user"]["tags"].as_array()) {
-  std::println("{}", tag.as_string());  // x, then y
-}
-for (const auto& [key, value] : j["user"].as_object()) {
-  std::println("{}: {}", key, value.dump());  // name: "Ann", then tags: ["x","y"]
-}
-
-njson::Json message = njson::JsonObject{{"role", "user"}, {"content", "Hello"}};
-message["content"] = "Hi";
-message["meta"]["id"] = 7;
-message.dump();  // {"role":"user","content":"Hi","meta":{"id":7}}
-```
-
-What `operator[]` does with a missing key depends on `const`:
-
-- On a `const Json`, it returns null and changes nothing. Use this for reading.
-- On a non-const `Json`, it adds the key with a null value, even when you only read it.
-
-Arrays never grow through `operator[]`. On a non-const `Json`, writing to a missing index or to a value of another type has
-no effect. Adding a key invalidates references to the other values of that object, as in `std::vector`.
-
-The `as_*` functions return an empty value when the type differs, so check with `is_*` when the difference matters. If a key
-appears twice, the last one wins.
 
 ### JSON Schema for tool calling
 
@@ -209,6 +244,22 @@ std::print("{}", chunk["choices"][0]["delta"]["content"].as_string());  // Hel
 - Schemas for recursive structs do not compile.
 - Clang 23 does not compile it, because it does not support C++26 reflection.
 
+## Use from another CMake project
+
+```cmake
+add_subdirectory(njson)  # or find_package(njson 0.1 REQUIRED) after installing it
+target_link_libraries(my_app PRIVATE njson::njson)
+```
+
+To install it, run these in this repository:
+
+```sh
+cmake -B build -DCMAKE_CXX_COMPILER=g++-16 -DNJSON_BUILD_TESTS=OFF
+cmake --install build --prefix ~/.local  # then pass -DCMAKE_PREFIX_PATH=$HOME/.local to your project
+```
+
+The library is a single header, so copying `include/njson.hpp` and compiling with `-std=c++26 -freflection` works too.
+
 ## Build and test
 
 Requires GCC 16 or later and CMake 3.25 or later.
@@ -232,22 +283,6 @@ cmake --build build -t format-check  # only check, fails if anything needs forma
 ```
 
 These targets exist when clang-format is found while configuring.
-
-## Use from another CMake project
-
-```cmake
-add_subdirectory(njson)  # or find_package(njson 0.1 REQUIRED) after installing it
-target_link_libraries(my_app PRIVATE njson::njson)
-```
-
-To install it, run these in this repository:
-
-```sh
-cmake -B build -DCMAKE_CXX_COMPILER=g++-16 -DNJSON_BUILD_TESTS=OFF
-cmake --install build --prefix ~/.local  # then pass -DCMAKE_PREFIX_PATH=$HOME/.local to your project
-```
-
-The library is a single header, so copying `include/njson.hpp` and compiling with `-std=c++26 -freflection` works too.
 
 ## License
 
