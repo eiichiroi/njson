@@ -82,8 +82,8 @@ members with a default value are left out of `required`, which matches what `fro
 The code follows the [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html), with these exceptions:
 
 - C++26 instead of C++20, because the library is built on reflection.
-- Functions and constants are named as in the standard library (`to_json`, `max_depth`), because njson is used side by side
-  with it and has members such as `size` and `find`. Files end in `.hpp` and `.cpp`, and internals are in `detail`.
+- Functions and constants are named as in the standard library (`to_json`, `max_depth`), because njson is used side by
+  side with it and has members such as `size` and `find`. Files end in `.hpp` and `.cpp`, and internals are in `detail`.
 - Enumerators in the tests and examples are lowercase, because njson writes their names to JSON as they are.
 - Constructors of `Json` are implicit, so that `j["a"] = 1` works.
 - Lines may have 120 columns, because names from `std::meta` and constraints on templates are long.
