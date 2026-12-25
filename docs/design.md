@@ -77,6 +77,16 @@ members with a default value are left out of `required`, which matches what `fro
 
 **Recursive structs do not compile.** They would need `$ref` and `$defs`. Tool arguments rarely need them.
 
+## Code style
+
+The code follows the [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html), with these exceptions:
+
+- C++26 instead of C++20, because the library is built on reflection.
+- Names such as `to_json` and `max_depth`, the enumerators in the tests and examples, and the `.hpp` and `.cpp` file
+  names stay as they are. Renaming them would break code that uses the library, or would change the JSON it writes.
+- Constructors of `Json` are implicit, so that `j["a"] = 1` works.
+- Lines may have 120 columns.
+
 ## Left out on purpose
 
 | Feature | Reason | Instead |

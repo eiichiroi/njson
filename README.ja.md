@@ -41,17 +41,17 @@
 enum class Mode { read_only, workspace_write };
 
 struct ReadFile {
-    std::string path;
-    std::optional<int> limit;
-    Mode mode = Mode::read_only;
+  std::string path;
+  std::optional<int> limit;
+  Mode mode = Mode::read_only;
 };
 ```
 
 ```cpp
 auto args = njson::parse_as<ReadFile>(R"({"path": "a.txt", "mode": "workspace_write"})");
 if (args) {
-    std::println("{}", args->path);                      // a.txt
-    std::println("{}", njson::to_json(*args).dump());    // {"path":"a.txt","mode":"workspace_write"}
+  std::println("{}", args->path);                    // a.txt
+  std::println("{}", njson::to_json(*args).dump());  // {"path":"a.txt","mode":"workspace_write"}
 }
 ```
 
@@ -68,11 +68,11 @@ if (args) {
 enum class Effort { low, extra_high [[=njson::Name("extra-high")]] };
 
 struct Options {
-    [[=njson::Name("class")]] std::string class_name;
-    Effort effort = Effort::low;
+  [[=njson::Name("class")]] std::string class_name;
+  Effort effort = Effort::low;
 };
 
-njson::to_json(Options{"a", Effort::extra_high}).dump();    // {"class":"a","effort":"extra-high"}
+njson::to_json(Options{"a", Effort::extra_high}).dump();  // {"class":"a","effort":"extra-high"}
 ```
 
 `from_json` は、ツール呼び出しの引数のように、JSON のほかの部分を見てから型を決めるときに使います。
@@ -80,16 +80,16 @@ njson::to_json(Options{"a", Effort::extra_high}).dump();    // {"class":"a","eff
 ```cpp
 const njson::Json call = njson::parse(R"({"name": "read_file", "input": {"path": "a.txt"}})").value_or(nullptr);
 if (call["name"] == "read_file") {
-    auto args = njson::from_json<ReadFile>(call["input"]);
-    if (args) std::println("{}", args->path);    // a.txt
+  auto args = njson::from_json<ReadFile>(call["input"]);
+  if (args) std::println("{}", args->path);  // a.txt
 }
 ```
 
 enum と名前の変換だけを使うこともできます。
 
 ```cpp
-njson::enum_to_string(Mode::read_only);        // "read_only" (std::optional<std::string_view>)
-njson::enum_from_string<Mode>("read_only");    // Mode::read_only (std::optional<Mode>)
+njson::enum_to_string(Mode::read_only);      // "read_only" (std::optional<std::string_view>)
+njson::enum_from_string<Mode>("read_only");  // Mode::read_only (std::optional<Mode>)
 ```
 
 ### エラー
@@ -99,13 +99,13 @@ njson::enum_from_string<Mode>("read_only");    // Mode::read_only (std::optional
 ```cpp
 std::expected<njson::Json, njson::ParseError> json = njson::parse("[1, 2,, 3]");
 if (!json) {
-    const njson::ParseError& error = json.error();
-    std::println("{}:{} {}", error.line, error.column, error.message);    // 1:7 unexpected character
+  const njson::ParseError& error = json.error();
+  std::println("{}:{} {}", error.line, error.column, error.message);  // 1:7 unexpected character
 }
 
 std::expected<ReadFile, njson::ParseError> args = njson::parse_as<ReadFile>(R"({"path": 1})");
 if (!args) {
-    std::println("{}", args.error().message);    // path: expected string
+  std::println("{}", args.error().message);  // path: expected string
 }
 ```
 
@@ -116,22 +116,22 @@ JSON として正しくても型に合わない場合は、`line` と `column` �
 ```cpp
 const njson::Json j = njson::parse(R"({"user": {"name": "Ann", "tags": ["x", "y"]}})").value_or(nullptr);
 
-j["user"]["name"].as_string();       // "Ann"
-j["user"]["tags"][1].as_string();    // "y"
-j["nobody"]["name"].as_string();     // "" (missing keys and indexes give null)
-j["nobody"].is_null();               // true
+j["user"]["name"].as_string();     // "Ann"
+j["user"]["tags"][1].as_string();  // "y"
+j["nobody"]["name"].as_string();   // "" (missing keys and indexes give null)
+j["nobody"].is_null();             // true
 
 for (const njson::Json& tag : j["user"]["tags"].as_array()) {
-    std::println("{}", tag.as_string());         // x, then y
+  std::println("{}", tag.as_string());  // x, then y
 }
 for (const auto& [key, value] : j["user"].as_object()) {
-    std::println("{}: {}", key, value.dump());    // name: "Ann", then tags: ["x","y"]
+  std::println("{}: {}", key, value.dump());  // name: "Ann", then tags: ["x","y"]
 }
 
 njson::Json message = njson::JsonObject{{"role", "user"}, {"content", "Hello"}};
 message["content"] = "Hi";
 message["meta"]["id"] = 7;
-message.dump();                      // {"role":"user","content":"Hi","meta":{"id":7}}
+message.dump();  // {"role":"user","content":"Hi","meta":{"id":7}}
 ```
 
 キーがないときの `operator[]` の動作は、`const` かどうかで変わります。
@@ -147,8 +147,8 @@ message.dump();                      // {"role":"user","content":"Hi","meta":{"i
 
 ```cpp
 struct [[=njson::Description("Read a file")]] ReadFileArgs {
-    [[=njson::Description("Path of the file to read")]] std::string path;
-    std::optional<int> limit;
+  [[=njson::Description("Path of the file to read")]] std::string path;
+  std::optional<int> limit;
 };
 ```
 
@@ -186,7 +186,7 @@ njson::schema_of<ReadFileArgs>().dump();
 ```cpp
 // One "data:" line of a streamed response. Chunks without text give an empty string.
 const njson::Json chunk = njson::parse(R"({"choices": [{"delta": {"content": "Hel"}}]})").value_or(nullptr);
-std::print("{}", chunk["choices"][0]["delta"]["content"].as_string());    // Hel
+std::print("{}", chunk["choices"][0]["delta"]["content"].as_string());  // Hel
 ```
 
 ### 制限
