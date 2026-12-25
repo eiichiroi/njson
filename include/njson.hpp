@@ -1,5 +1,8 @@
 // njson.hpp - a small single-header JSON library built on C++26 static reflection
 //
+// Copyright (c) 2026 eiichiroi
+// SPDX-License-Identifier: MIT
+//
 //   struct Args { std::string path; std::optional<int> limit; };
 //
 //   njson::parse(text)          string -> std::expected<Json, ParseError>

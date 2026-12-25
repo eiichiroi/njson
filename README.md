@@ -143,3 +143,7 @@ target_link_libraries(my_app PRIVATE njson::njson)
 ```
 
 The library is a single header, so copying `include/njson.hpp` and compiling with `-std=c++26 -freflection` works too.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
