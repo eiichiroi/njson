@@ -21,6 +21,17 @@ Other formats (CBOR, YAML and so on), JSON Pointer, JSON Patch and JMESPath are 
 
 ## Usage
 
+| Function | From | To |
+| --- | --- | --- |
+| `njson::parse(text)` | JSON text | `Json` |
+| `njson::parse_as<T>(text)` | JSON text | struct `T` |
+| `njson::from_json<T>(json)` | `Json` | struct `T` |
+| `njson::to_json(value)` | struct | `Json` |
+| `json.dump()` | `Json` | JSON text |
+| `njson::schema_of<T>()` | type `T` | JSON Schema as `Json` |
+
+The first three can fail and return a `std::expected`.
+
 ### Structs
 
 ```cpp
@@ -52,6 +63,23 @@ if (args) {
 Members can be `bool`, numbers, `std::string`, enums, `std::optional`, `std::vector`, `std::array`, `std::map` and
 `std::unordered_map` with string keys, other structs, and `njson::Json` for anything else.
 
+Use `from_json` when the type depends on another part of the JSON, as with the arguments of a tool call:
+
+```cpp
+const njson::Json call = njson::parse(R"({"name": "read_file", "input": {"path": "a.txt"}})").value_or(nullptr);
+if (call["name"] == "read_file") {
+    auto args = njson::from_json<ReadFile>(call["input"]);
+    if (args) std::println("{}", args->path);    // a.txt
+}
+```
+
+Enum names are also available on their own:
+
+```cpp
+njson::enum_to_string(Mode::read_only);        // "read_only" (std::optional<std::string_view>)
+njson::enum_from_string<Mode>("read_only");    // Mode::read_only (std::optional<Mode>)
+```
+
 ### Errors
 
 `parse`, `parse_as` and `from_json` return a `std::expected`, which holds either the value or a `ParseError`. Check it
@@ -81,6 +109,13 @@ j["user"]["name"].as_string();       // "Ann"
 j["user"]["tags"][1].as_string();    // "y"
 j["nobody"]["name"].as_string();     // "" (missing keys and indexes give null)
 j["nobody"].is_null();               // true
+
+for (const njson::Json& tag : j["user"]["tags"].as_array()) {
+    std::println("{}", tag.as_string());         // x, then y
+}
+for (const auto& [key, value] : j["user"].as_object()) {
+    std::println("{}: {}", key, value.dump());    // name: "Ann", then tags: ["x","y"]
+}
 
 njson::Json message = njson::JsonObject{{"role", "user"}, {"content", "Hello"}};
 message["content"] = "Hi";

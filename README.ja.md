@@ -20,6 +20,17 @@ C++26 の静的リフレクションを使った、単一ヘッダの小さな J
 
 ## 使い方
 
+| 関数 | 変換元 | 変換先 |
+| --- | --- | --- |
+| `njson::parse(text)` | JSON 文字列 | `Json` |
+| `njson::parse_as<T>(text)` | JSON 文字列 | 構造体 `T` |
+| `njson::from_json<T>(json)` | `Json` | 構造体 `T` |
+| `njson::to_json(value)` | 構造体 | `Json` |
+| `json.dump()` | `Json` | JSON 文字列 |
+| `njson::schema_of<T>()` | 型 `T` | JSON Schema(`Json`) |
+
+上の3つは失敗することがあり、`std::expected` を返します。
+
 ### 構造体
 
 ```cpp
@@ -49,6 +60,23 @@ if (args) {
 
 メンバに使える型は、`bool`、数値、`std::string`、enum、`std::optional`、`std::vector`、`std::array`、キーが文字列の `std::map` と `std::unordered_map`、ほかの構造体です。それ以外の値には `njson::Json` を使います。
 
+`from_json` は、ツール呼び出しの引数のように、JSON のほかの部分を見てから型を決めるときに使います。
+
+```cpp
+const njson::Json call = njson::parse(R"({"name": "read_file", "input": {"path": "a.txt"}})").value_or(nullptr);
+if (call["name"] == "read_file") {
+    auto args = njson::from_json<ReadFile>(call["input"]);
+    if (args) std::println("{}", args->path);    // a.txt
+}
+```
+
+enum と名前の変換だけを使うこともできます。
+
+```cpp
+njson::enum_to_string(Mode::read_only);        // "read_only" (std::optional<std::string_view>)
+njson::enum_from_string<Mode>("read_only");    // Mode::read_only (std::optional<Mode>)
+```
+
 ### エラー
 
 `parse`、`parse_as`、`from_json` は `std::expected` を返します。中身は値か `ParseError` のどちらかなので、値を使う前に確認してください。
@@ -77,6 +105,13 @@ j["user"]["name"].as_string();       // "Ann"
 j["user"]["tags"][1].as_string();    // "y"
 j["nobody"]["name"].as_string();     // "" (missing keys and indexes give null)
 j["nobody"].is_null();               // true
+
+for (const njson::Json& tag : j["user"]["tags"].as_array()) {
+    std::println("{}", tag.as_string());         // x, then y
+}
+for (const auto& [key, value] : j["user"].as_object()) {
+    std::println("{}: {}", key, value.dump());    // name: "Ann", then tags: ["x","y"]
+}
 
 njson::Json message = njson::JsonObject{{"role", "user"}, {"content", "Hello"}};
 message["content"] = "Hi";
