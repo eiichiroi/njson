@@ -132,8 +132,11 @@ ctest --test-dir build --output-on-failure
 Run clang-format 18 or later before committing. The style is in `.clang-format`.
 
 ```sh
-clang-format -i include/*.hpp tests/*.cpp
+cmake --build build -t format        # format the sources
+cmake --build build -t format-check  # only check, fails if anything needs formatting
 ```
+
+These targets exist when clang-format is found while configuring.
 
 ## Use from another CMake project
 

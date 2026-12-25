@@ -21,3 +21,13 @@ if(NJSON_BUILD_TESTS)
   target_compile_options(njson_test PRIVATE -Wall -Wextra)
   add_test(NAME njson_test COMMAND njson_test)
 endif()
+
+# Developer targets: "format" rewrites the sources, "format-check" only fails if they need formatting.
+if(PROJECT_IS_TOP_LEVEL)
+  find_program(CLANG_FORMAT clang-format)
+  if(CLANG_FORMAT)
+    file(GLOB NJSON_SOURCES CONFIGURE_DEPENDS include/*.hpp tests/*.cpp)
+    add_custom_target(format COMMAND ${CLANG_FORMAT} -i ${NJSON_SOURCES})
+    add_custom_target(format-check COMMAND ${CLANG_FORMAT} --dry-run -Werror ${NJSON_SOURCES})
+  endif()
+endif()
