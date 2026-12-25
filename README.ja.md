@@ -51,14 +51,19 @@ if (args) {
 
 ### エラー
 
-```cpp
-auto syntax = njson::parse("[1, 2,, 3]");
-std::println("{}:{} {}", syntax.error().line, syntax.error().column, syntax.error().message);
-// 1:7 unexpected character
+`parse`、`parse_as`、`from_json` は `std::expected` を返します。中身は値か `ParseError` のどちらかなので、値を使う前に確認してください。
 
-auto mismatch = njson::parse_as<ReadFile>(R"({"path": 1})");
-std::println("{}", mismatch.error().message);
-// path: expected string
+```cpp
+std::expected<njson::Json, njson::ParseError> json = njson::parse("[1, 2,, 3]");
+if (!json) {
+    const njson::ParseError& error = json.error();
+    std::println("{}:{} {}", error.line, error.column, error.message);    // 1:7 unexpected character
+}
+
+std::expected<ReadFile, njson::ParseError> args = njson::parse_as<ReadFile>(R"({"path": 1})");
+if (!args) {
+    std::println("{}", args.error().message);    // path: expected string
+}
 ```
 
 JSON として正しくても型に合わない場合は、`line` と `column` が 0 になり、メッセージにメンバの名前が入ります。

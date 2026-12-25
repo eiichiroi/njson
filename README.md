@@ -54,14 +54,20 @@ Members can be `bool`, numbers, `std::string`, enums, `std::optional`, `std::vec
 
 ### Errors
 
-```cpp
-auto syntax = njson::parse("[1, 2,, 3]");
-std::println("{}:{} {}", syntax.error().line, syntax.error().column, syntax.error().message);
-// 1:7 unexpected character
+`parse`, `parse_as` and `from_json` return a `std::expected`, which holds either the value or a `ParseError`. Check it
+before using the value.
 
-auto mismatch = njson::parse_as<ReadFile>(R"({"path": 1})");
-std::println("{}", mismatch.error().message);
-// path: expected string
+```cpp
+std::expected<njson::Json, njson::ParseError> json = njson::parse("[1, 2,, 3]");
+if (!json) {
+    const njson::ParseError& error = json.error();
+    std::println("{}:{} {}", error.line, error.column, error.message);    // 1:7 unexpected character
+}
+
+std::expected<ReadFile, njson::ParseError> args = njson::parse_as<ReadFile>(R"({"path": 1})");
+if (!args) {
+    std::println("{}", args.error().message);    // path: expected string
+}
 ```
 
 When the JSON is valid but does not fit the type, `line` and `column` are 0 and the message names the member.

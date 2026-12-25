@@ -72,11 +72,11 @@ public:
 
     JsonObject() = default;
     JsonObject(std::initializer_list<Member> members);
+    explicit JsonObject(std::vector<Member> members);  // keeps duplicate keys, without checking for them
 
     const Json* find(std::string_view key) const;  // nullptr if missing
     Json* find(std::string_view key);
-    void set(std::string key, Json value);     // overwrites, or appends if missing
-    void append(std::string key, Json value);  // appends without checking for duplicates
+    void set(std::string key, Json value);  // overwrites, or adds at the end if missing
 
     std::size_t size() const { return members_.size(); }
     bool empty() const { return members_.empty(); }
@@ -109,7 +109,9 @@ public:
     }
     template <std::floating_point T>
     Json(T n) : value_(static_cast<double>(n)) {}
-    Json(const char* s) : value_(std::string(s)) {}
+    Json(const char* s) {  // a null pointer becomes null
+        if (s) value_ = std::string(s);
+    }
     Json(std::string_view s) : value_(std::string(s)) {}
     Json(std::string s) : value_(std::move(s)) {}
     Json(JsonArray a) : value_(std::move(a)) {}
@@ -138,11 +140,11 @@ public:
     // On a const Json, a missing key or index or a type mismatch gives a reference to null. Nothing is changed.
     const Json& operator[](std::string_view key) const {
         const Json* found = as_object().find(key);
-        return found ? *found : value_or_empty<Json>();
+        return found ? *found : shared_null();
     }
     const Json& operator[](std::size_t index) const {
         const JsonArray& array = as_array();
-        return index < array.size() ? array[index] : value_or_empty<Json>();
+        return index < array.size() ? array[index] : shared_null();
     }
 
     // On a non-const Json, a missing key is added with a null value, and a null Json becomes an object first.
@@ -152,7 +154,8 @@ public:
         if (is_null()) value_ = JsonObject();
         auto* object = get_if<JsonObject>();
         if (!object) return ignored();
-        if (!object->find(key)) object->append(std::string(key), Json());
+        if (Json* found = object->find(key)) return *found;
+        object->set(std::string(key), Json());
         return *object->find(key);
     }
     Json& operator[](std::size_t index) {
@@ -173,19 +176,12 @@ public:
     // Returns the value if it is an integer that fits in T. Integral values written as 3.0 or 1e2 count too.
     template <Integer T>
     std::optional<T> to_integer() const {
-        if (auto* n = get_if<std::uint64_t>()) {
-            if (std::in_range<T>(*n)) return static_cast<T>(*n);
-            return std::nullopt;
+        auto fit = [](auto n) { return std::in_range<T>(n) ? std::optional(static_cast<T>(n)) : std::nullopt; };
+        if (auto* i = get_if<std::int64_t>()) return fit(*i);
+        if (auto* u = get_if<std::uint64_t>()) return fit(*u);
+        if (auto* d = get_if<double>(); d && *d >= -0x1p63 && *d < 0x1p63 && std::trunc(*d) == *d) {
+            return fit(static_cast<std::int64_t>(*d));
         }
-        std::int64_t n = 0;
-        if (auto* i = get_if<std::int64_t>()) {
-            n = *i;
-        } else if (auto* d = get_if<double>(); d && *d >= -0x1p63 && *d < 0x1p63 && std::trunc(*d) == *d) {
-            n = static_cast<std::int64_t>(*d);
-        } else {
-            return std::nullopt;
-        }
-        if (std::in_range<T>(n)) return static_cast<T>(n);
         return std::nullopt;
     }
 
@@ -204,12 +200,16 @@ private:
     template <class T>
     const T& value_or_empty() const {
         static const T empty{};
-        if constexpr (!std::same_as<T, Json>) {
-            if (auto* value = get_if<T>()) return *value;
-        }
-        return empty;
+        const T* value = get_if<T>();
+        return value ? *value : empty;
     }
 
+    static const Json& shared_null() {
+        static const Json value;
+        return value;
+    }
+
+    // A null that takes the writes that have nowhere to go
     static Json& ignored() {
         thread_local Json value;
         value = Json();
@@ -220,6 +220,7 @@ private:
 };
 
 inline JsonObject::JsonObject(std::initializer_list<Member> members) : members_(members) {}
+inline JsonObject::JsonObject(std::vector<Member> members) : members_(std::move(members)) {}
 
 inline const Json* JsonObject::find(std::string_view key) const {
     for (std::size_t i = members_.size(); i-- > 0;) {
@@ -232,10 +233,8 @@ inline Json* JsonObject::find(std::string_view key) { return const_cast<Json*>(s
 
 inline void JsonObject::set(std::string key, Json value) {
     if (Json* found = find(key)) *found = std::move(value);
-    else append(std::move(key), std::move(value));
+    else members_.emplace_back(std::move(key), std::move(value));
 }
-
-inline void JsonObject::append(std::string key, Json value) { members_.emplace_back(std::move(key), std::move(value)); }
 
 inline bool operator==(const JsonObject& a, const JsonObject& b) { return a.members_ == b.members_; }
 
@@ -262,29 +261,29 @@ inline std::size_t utf8_length(std::string_view s) {
     return code >= smallest && code <= 0x10FFFF && !surrogate ? length : 0;
 }
 
+inline void write_ascii(std::string& out, char c) {
+    switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20) out += std::format("\\u{:04x}", static_cast<int>(c));
+            else out += c;
+    }
+}
+
 inline void write_string(std::string& out, std::string_view s) {
     out += '"';
     while (!s.empty()) {
         const std::size_t length = utf8_length(s);
-        if (length != 1) {
-            out += length == 0 ? "\uFFFD" : s.substr(0, length);
-            s.remove_prefix(length == 0 ? 1 : length);
-            continue;
-        }
-        const char c = s[0];
-        s.remove_prefix(1);
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20) out += std::format("\\u{:04x}", static_cast<int>(c));
-                else out += c;
-        }
+        if (length == 0) out += "\uFFFD";
+        else if (length == 1) write_ascii(out, s[0]);
+        else out += s.substr(0, length);
+        s.remove_prefix(length == 0 ? 1 : length);
     }
     out += '"';
 }
@@ -429,7 +428,7 @@ private:
         if (depth_ == max_depth) return fail("nesting too deep");
         ++depth_;
         ++pos_;  // '{'
-        JsonObject object;
+        std::vector<JsonObject::Member> members;
         skip_whitespace();
         if (!consume('}')) {
             do {
@@ -442,13 +441,13 @@ private:
                 if (!consume(':')) return fail("expected ':'");
                 skip_whitespace();
                 if (!parse_value(value)) return false;
-                object.append(std::move(key), std::move(value));
+                members.emplace_back(std::move(key), std::move(value));
                 skip_whitespace();
             } while (consume(','));
             if (!consume('}')) return fail("expected ',' or '}'");
         }
         --depth_;
-        out = std::move(object);
+        out = JsonObject(std::move(members));
         return true;
     }
 
@@ -682,19 +681,19 @@ Json to_json(const T& value) {
         for (const typename T::value_type& item : value) array.push_back(to_json(item));
         return array;
     } else if constexpr (detail::StringMap<T>) {
-        JsonObject object;
-        for (const auto& [key, item] : value) object.append(key, to_json(item));
-        return object;
+        std::vector<JsonObject::Member> members;
+        for (const auto& [key, item] : value) members.emplace_back(key, to_json(item));
+        return JsonObject(std::move(members));
     } else if constexpr (detail::Struct<T>) {
-        JsonObject object;
+        std::vector<JsonObject::Member> members;
         template for (constexpr auto member : detail::members<T>()) {
             const auto& field = value.[:member:];
             if constexpr (detail::Optional<detail::MemberType<member>>) {
                 if (!field) continue;  // nullopt omits the key
             }
-            object.append(std::string(std::meta::identifier_of(member)), to_json(field));
+            members.emplace_back(std::meta::identifier_of(member), to_json(field));
         }
-        return object;
+        return JsonObject(std::move(members));
     } else {
         static_assert(detail::unsupported<T>, "njson: type not supported by to_json");
     }
@@ -717,6 +716,24 @@ struct ReadError {
     }
 };
 
+template <Enum E>
+bool read_enum(const Json& j, E& out, ReadError& error) {
+    if (j.is_string()) {
+        auto value = enum_from_string<E>(j.as_string());
+        if (!value) return error.fail(std::format("unknown enum value '{}'", j.as_string()));
+        out = *value;
+        return true;
+    }
+    if (!j.is_number()) return error.fail("expected string");
+    // to_json writes values without a name as numbers
+    auto number = j.to_integer<EnumNumber<E>>();
+    if (!number || static_cast<EnumNumber<E>>(static_cast<E>(*number)) != *number) {
+        return error.fail("enum number out of range or not integral");
+    }
+    out = static_cast<E>(*number);
+    return true;
+}
+
 template <class T>
 bool read(const Json& j, T& out, ReadError& error) {
     if constexpr (std::same_as<T, Json>) {
@@ -734,18 +751,7 @@ bool read(const Json& j, T& out, ReadError& error) {
         if (std::abs(j.as_double()) > std::numeric_limits<T>::max()) return error.fail("number out of range");
         out = static_cast<T>(j.as_double());
     } else if constexpr (Enum<T>) {
-        if (j.is_number()) {  // how to_json writes values without a name
-            auto number = j.to_integer<EnumNumber<T>>();
-            if (!number || static_cast<EnumNumber<T>>(static_cast<T>(*number)) != *number) {
-                return error.fail("enum number out of range or not integral");
-            }
-            out = static_cast<T>(*number);
-            return true;
-        }
-        if (!j.is_string()) return error.fail("expected string");
-        auto value = enum_from_string<T>(j.as_string());
-        if (!value) return error.fail(std::format("unknown enum value '{}'", j.as_string()));
-        out = *value;
+        return read_enum(j, out, error);
     } else if constexpr (Optional<T>) {
         if (j.is_null()) out.reset();
         else return read(j, out.emplace(), error);
@@ -855,12 +861,12 @@ JsonObject schema() {
             const std::string name(std::meta::identifier_of(member));
             JsonObject property = schema<MemberType<member>, T, Parents...>();
             add_description<member>(property);
-            properties.append(name, std::move(property));
+            properties.set(name, std::move(property));
             if (!may_be_missing<member>) required.push_back(name);
         }
-        object.append("properties", std::move(properties));
-        object.append("required", std::move(required));
-        object.append("additionalProperties", false);
+        object.set("properties", std::move(properties));
+        object.set("required", std::move(required));
+        object.set("additionalProperties", false);
         return object;
     } else {
         static_assert(unsupported<T>, "njson: type not supported by schema_of");

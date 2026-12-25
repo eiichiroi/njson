@@ -61,6 +61,10 @@ void test_dom() {
     built.get_if<JsonObject>()->set("i", 6);
     CHECK(built["i"] == 6);
     CHECK(built.get_if<JsonArray>() == nullptr);
+
+    const char* missing = nullptr;
+    CHECK(Json(missing).is_null());
+    CHECK(njson::to_json(missing).is_null());
 }
 
 void test_writable_index() {
@@ -120,6 +124,9 @@ void test_object() {
     };
     CHECK(njson::parse_as<K>(R"({"k":1,"k":2})")->k == 2);
     CHECK(njson::parse_as<std::map<std::string, int>>(R"({"k":1,"k":2})")->at("k") == 2);
+
+    const Json pairs = JsonObject(std::vector<JsonObject::Member>{{"k", 1}, {"k", 2}});
+    CHECK(pairs.dump() == R"({"k":1,"k":2})" && pairs["k"] == 2);
 
     JsonObject o;
     o.set("b", 1);
