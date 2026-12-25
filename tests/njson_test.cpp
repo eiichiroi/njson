@@ -112,6 +112,37 @@ void test_strings() {
     }
 }
 
+void test_utf8() {
+    // Smallest and largest character of each length, and around the surrogates
+    for (std::string ok :
+         {"\x7f", "\u0080", "\u07ff", "\u0800", "\ud7ff", "\ue000", "\uffff", "\U00010000", "\U0010ffff"}) {
+        CHECK(njson::parse('"' + ok + '"')->as_string() == ok);
+        CHECK(Json(ok).dump() == '"' + ok + '"');
+    }
+    const std::string bad = "\uFFFD";  // written once per invalid byte
+    const std::pair<std::string, std::string> cases[] = {
+        {"\x80", bad},                                // continuation byte alone
+        {"\xff", bad},                                // never used in UTF-8
+        {"\xc3", bad},                                // cut off
+        {"\xe3\x81", bad + bad},                      // cut off
+        {"\xc3(", bad + "("},                         // no continuation byte
+        {"\xc0\xaf", bad + bad},                      // overlong '/'
+        {"\xe0\x9f\xbf", bad + bad + bad},            // overlong
+        {"\xf0\x8f\xbf\xbf", bad + bad + bad + bad},  // overlong
+        {"\xed\xa0\x80", bad + bad + bad},            // surrogate
+        {"\xf4\x90\x80\x80", bad + bad + bad + bad},  // above U+10FFFF
+        {"\x82\xa0", bad + bad},                      // Shift_JIS
+    };
+    for (const auto& [input, output] : cases) {
+        CHECK(rejects('"' + input + '"'));
+        CHECK(rejects("{\"" + input + "\":1}"));
+        CHECK(Json("a" + input + "\u20ac").dump() == "\"a" + output + "\u20ac\"");
+        CHECK(accepts(Json(JsonObject{{input, input}}).dump()));
+    }
+    CHECK(njson::parse("[\"\u20ac\",\n\"\u20ac\xff\"]").error().message == "invalid UTF-8 in string");
+    CHECK(fails_at("[\"\u20ac\",\n\"\u20ac\xff\"]", 2, 3));
+}
+
 void test_numbers() {
     for (auto ok : {"0", "-0", "10", "-1", "0.5", "1.25e3", "1E+2", "1e-2", "0e0"}) CHECK(accepts(ok));
     for (auto ng : {"01", "-01", "+1", ".5", "1.", "-", "1e", "1e+", "0x10", "1_000", "NaN", "Infinity", "-Infinity",
@@ -317,6 +348,7 @@ int main() {
     test_dom();
     test_object();
     test_strings();
+    test_utf8();
     test_numbers();
     test_grammar();
     test_errors();

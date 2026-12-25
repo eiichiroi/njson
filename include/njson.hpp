@@ -16,7 +16,7 @@
 //
 // Conventions:
 //   - Never throws, except for what the standard library throws itself (such as out of memory).
-//   - Strings are assumed to be UTF-8. Bytes are passed through without validation.
+//   - Strings are UTF-8. Parsing rejects invalid bytes, and dump() writes U+FFFD in place of each one.
 //   - NaN and infinity have no JSON form and are written as null.
 //   - Duplicate keys all stay in the DOM. Lookup returns the last one (last wins).
 #pragma once
@@ -215,9 +215,36 @@ inline bool operator==(const JsonObject& a, const JsonObject& b) { return a.memb
 
 namespace detail {
 
+// Length in bytes of the UTF-8 character at the start of s, or 0 if it is invalid. s must not be empty.
+inline std::size_t utf8_length(std::string_view s) {
+    const auto lead = static_cast<unsigned char>(s[0]);
+    if (lead < 0x80) return 1;
+    if (lead < 0xC0 || lead > 0xF7) return 0;  // a continuation byte, or never used in UTF-8
+    const std::size_t length = lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+    if (s.size() < length) return 0;
+
+    std::uint32_t code = lead & (0x7Fu >> length);
+    for (char c : s.substr(1, length - 1)) {
+        const auto byte = static_cast<unsigned char>(c);
+        if ((byte & 0xC0) != 0x80) return 0;
+        code = code << 6 | (byte & 0x3F);
+    }
+    const std::uint32_t smallest = length == 2 ? 0x80 : length == 3 ? 0x800 : 0x10000;  // less is an overlong form
+    const bool surrogate = code >= 0xD800 && code <= 0xDFFF;
+    return code >= smallest && code <= 0x10FFFF && !surrogate ? length : 0;
+}
+
 inline void write_string(std::string& out, std::string_view s) {
     out += '"';
-    for (char c : s) {
+    while (!s.empty()) {
+        const std::size_t length = utf8_length(s);
+        if (length != 1) {
+            out += length == 0 ? "\uFFFD" : s.substr(0, length);
+            s.remove_prefix(length == 0 ? 1 : length);
+            continue;
+        }
+        const char c = s[0];
+        s.remove_prefix(1);
         switch (c) {
             case '"': out += "\\\""; break;
             case '\\': out += "\\\\"; break;
@@ -442,9 +469,14 @@ private:
                 if (!parse_escape(out)) return false;
                 continue;
             }
-            ++pos_;
-            if (c == '"') return true;
-            out += c;
+            if (c == '"') {
+                ++pos_;
+                return true;
+            }
+            const std::size_t length = utf8_length(text_.substr(pos_));
+            if (length == 0) return fail("invalid UTF-8 in string");
+            out += text_.substr(pos_, length);
+            pos_ += length;
         }
         return fail("unterminated string");
     }

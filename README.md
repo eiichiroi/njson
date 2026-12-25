@@ -112,7 +112,7 @@ The result, formatted here for reading:
 ### Limitations
 
 - Nesting is limited to 64 levels when parsing. `dump()` has no limit.
-- Strings are assumed to be UTF-8 and are not validated.
+- Strings are UTF-8. Invalid bytes are a parse error, and `dump()` writes U+FFFD (�) in place of each one.
 - NaN and infinity are written as `null`.
 - Structs with base classes, C array members and schemas for recursive structs do not compile.
 - Not tried with Clang.
