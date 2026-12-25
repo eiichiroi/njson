@@ -8,6 +8,32 @@
 
 > **C++26 と GCC 16 以降が前提です。** `-std=c++26 -freflection` を付けてコンパイルします。Clang は C++26 のリフレクションに未対応のため、まだ使えません。
 
+## 最初の例
+
+```cpp
+#include <print>
+
+#include "njson.hpp"
+
+struct User {
+  std::string name;
+  std::vector<std::string> tags;
+};
+
+int main() {
+  const std::string_view text = R"({"name": "Ann", "tags": ["x", "y"]})";
+
+  // Read values directly from the JSON
+  const njson::Json json = njson::parse(text).value_or(nullptr);
+  std::println("{}", json["name"].as_string());  // Ann
+
+  // Or convert it to a struct
+  if (const auto user = njson::parse_as<User>(text)) {
+    std::println("{}", user->tags[1]);  // y
+  }
+}
+```
+
 ## 設計方針
 
 | 領域 | 方針 |
@@ -25,19 +51,69 @@
 | 関数 | 変換元 | 変換先 |
 | --- | --- | --- |
 | `njson::parse(text)` | JSON 文字列 | `Json` |
+| `json.dump()` | `Json` | JSON 文字列(`dump(2)` で空白 2 個ずつ字下げ) |
 | `njson::parse_as<T>(text)` | JSON 文字列 | 構造体 `T` |
 | `njson::from_json<T>(json)` | `Json` | 構造体 `T` |
 | `njson::to_json(value)` | 構造体 | `Json` |
-| `json.dump()` | `Json` | JSON 文字列(`dump(2)` で空白 2 個ずつ字下げ) |
 | `njson::schema_of<T>()` | 型 `T` | JSON Schema(`Json`) |
 
-上の3つは失敗することがあり、`std::expected` を返します。
+`parse`、`parse_as`、`from_json` は失敗することがあり、`std::expected` を返します。
+
+### JSON を読む・作る
+
+`parse` は、どんな JSON の値も入る `Json` を返します。ここでは `value_or(nullptr)` で、解析の失敗を null として扱っています。
+
+```cpp
+const njson::Json j = njson::parse(R"({"user": {"name": "Ann", "tags": ["x", "y"]}})").value_or(nullptr);
+
+j["user"]["name"].as_string();     // "Ann"
+j["user"]["tags"][1].as_string();  // "y"
+j["nobody"]["name"].as_string();   // "" (missing keys and indexes give null)
+j["nobody"].is_null();             // true
+
+for (const njson::Json& tag : j["user"]["tags"].as_array()) {
+  std::println("{}", tag.as_string());  // x, then y
+}
+for (const auto& [key, value] : j["user"].as_object()) {
+  std::println("{}: {}", key, value.dump());  // name: "Ann", then tags: ["x","y"]
+}
+```
+
+JSON を作るときは、`JsonObject` か空の `Json` から始めます。
+
+```cpp
+njson::Json message = njson::JsonObject{{"role", "user"}, {"content", "Hello"}};
+message["content"] = "Hi";
+message["meta"]["id"] = 7;
+message.dump();  // {"role":"user","content":"Hi","meta":{"id":7}}
+```
+
+キーがないときの `operator[]` の動作は、`const` かどうかで変わります。
+
+- `const Json` では null を返し、何も変更しません。読み取りにはこちらを使ってください。
+- `const` でない `Json` では、読むだけでも、値が null のキーを追加します。
+
+`operator[]` で配列が伸びることはありません。`const` でない `Json` で、範囲外の添字や型の違う値に書き込んでも、何も起きません。キーを追加すると、`std::vector` と同じように、そのオブジェクトのほかの値への参照は無効になります。
+
+`as_*` は型が違うと空の値を返すので、区別が必要なときは `is_*` で確認してください。同じキーが複数あるときは、最後のものが優先されます。
+
+### エラー
+
+`parse` は `std::expected` を返します。中身は値か `ParseError` のどちらかなので、値を使う前に確認してください。構造体に読み込む `parse_as` と `from_json` も同じです。
+
+```cpp
+std::expected<njson::Json, njson::ParseError> json = njson::parse("[1, 2,, 3]");
+if (!json) {
+  const njson::ParseError& error = json.error();
+  std::println("{}:{} {}", error.line, error.column, error.message);  // 1:7 unexpected character
+}
+```
 
 ### 構造体
 
-```cpp
-#include "njson.hpp"
+`parse_as` で JSON 文字列を構造体に読み込み、`to_json` で JSON に戻します。
 
+```cpp
 enum class Mode { read_only, workspace_write };
 
 struct ReadFile {
@@ -61,6 +137,15 @@ if (args) {
 - 構造体にないキーは無視します。
 
 メンバに使える型は、`bool`、数値、`std::string`、enum、`std::optional`、`std::vector`、`std::array`、キーが文字列の `std::map` と `std::unordered_map`、ほかの構造体です。それ以外の値には `njson::Json` を使います。
+
+JSON として正しくても構造体に合わない場合は、エラーの `line` と `column` が 0 になり、メッセージにメンバの名前が入ります。
+
+```cpp
+std::expected<ReadFile, njson::ParseError> args = njson::parse_as<ReadFile>(R"({"path": 1})");
+if (!args) {
+  std::println("{}", args.error().message);  // path: expected string
+}
+```
 
 キーや enum の値が C++ の名前にできない場合は、`njson::Name` で JSON での名前を指定します。読み込み、書き出し、スキーマのすべてで使われます。
 
@@ -91,57 +176,6 @@ enum と名前の変換だけを使うこともできます。
 njson::enum_to_string(Mode::read_only);      // "read_only" (std::optional<std::string_view>)
 njson::enum_from_string<Mode>("read_only");  // Mode::read_only (std::optional<Mode>)
 ```
-
-### エラー
-
-`parse`、`parse_as`、`from_json` は `std::expected` を返します。中身は値か `ParseError` のどちらかなので、値を使う前に確認してください。
-
-```cpp
-std::expected<njson::Json, njson::ParseError> json = njson::parse("[1, 2,, 3]");
-if (!json) {
-  const njson::ParseError& error = json.error();
-  std::println("{}:{} {}", error.line, error.column, error.message);  // 1:7 unexpected character
-}
-
-std::expected<ReadFile, njson::ParseError> args = njson::parse_as<ReadFile>(R"({"path": 1})");
-if (!args) {
-  std::println("{}", args.error().message);  // path: expected string
-}
-```
-
-JSON として正しくても型に合わない場合は、`line` と `column` が 0 になり、メッセージにメンバの名前が入ります。
-
-### 動的な値
-
-```cpp
-const njson::Json j = njson::parse(R"({"user": {"name": "Ann", "tags": ["x", "y"]}})").value_or(nullptr);
-
-j["user"]["name"].as_string();     // "Ann"
-j["user"]["tags"][1].as_string();  // "y"
-j["nobody"]["name"].as_string();   // "" (missing keys and indexes give null)
-j["nobody"].is_null();             // true
-
-for (const njson::Json& tag : j["user"]["tags"].as_array()) {
-  std::println("{}", tag.as_string());  // x, then y
-}
-for (const auto& [key, value] : j["user"].as_object()) {
-  std::println("{}: {}", key, value.dump());  // name: "Ann", then tags: ["x","y"]
-}
-
-njson::Json message = njson::JsonObject{{"role", "user"}, {"content", "Hello"}};
-message["content"] = "Hi";
-message["meta"]["id"] = 7;
-message.dump();  // {"role":"user","content":"Hi","meta":{"id":7}}
-```
-
-キーがないときの `operator[]` の動作は、`const` かどうかで変わります。
-
-- `const Json` では null を返し、何も変更しません。読み取りにはこちらを使ってください。
-- `const` でない `Json` では、読むだけでも、値が null のキーを追加します。
-
-`operator[]` で配列が伸びることはありません。`const` でない `Json` で、範囲外の添字や型の違う値に書き込んでも、何も起きません。キーを追加すると、`std::vector` と同じように、そのオブジェクトのほかの値への参照は無効になります。
-
-`as_*` は型が違うと空の値を返すので、区別が必要なときは `is_*` で確認してください。同じキーが複数あるときは、最後のものが優先されます。
 
 ### Tool Calling 用の JSON Schema
 
@@ -199,6 +233,22 @@ std::print("{}", chunk["choices"][0]["delta"]["content"].as_string());  // Hel
 - 再帰する構造体のスキーマ生成は、コンパイルエラーになります。
 - Clang 23 は C++26 のリフレクションに対応していないため、コンパイルできません。
 
+## ほかの CMake プロジェクトから使う
+
+```cmake
+add_subdirectory(njson)  # or find_package(njson 0.1 REQUIRED) after installing it
+target_link_libraries(my_app PRIVATE njson::njson)
+```
+
+インストールするには、このリポジトリで次を実行します。
+
+```sh
+cmake -B build -DCMAKE_CXX_COMPILER=g++-16 -DNJSON_BUILD_TESTS=OFF
+cmake --install build --prefix ~/.local  # then pass -DCMAKE_PREFIX_PATH=$HOME/.local to your project
+```
+
+単一ヘッダなので、`include/njson.hpp` をコピーし、`-std=c++26 -freflection` を付けてコンパイルする方法でも使えます。
+
 ## ビルドとテスト
 
 GCC 16 以降と CMake 3.25 以降が必要です。
@@ -221,22 +271,6 @@ cmake --build build -t format-check  # 確認だけ行い、未整形があれ�
 ```
 
 これらのターゲットは、CMake の設定時に clang-format が見つかった場合だけ作られます。
-
-## ほかの CMake プロジェクトから使う
-
-```cmake
-add_subdirectory(njson)  # or find_package(njson 0.1 REQUIRED) after installing it
-target_link_libraries(my_app PRIVATE njson::njson)
-```
-
-インストールするには、このリポジトリで次を実行します。
-
-```sh
-cmake -B build -DCMAKE_CXX_COMPILER=g++-16 -DNJSON_BUILD_TESTS=OFF
-cmake --install build --prefix ~/.local  # then pass -DCMAKE_PREFIX_PATH=$HOME/.local to your project
-```
-
-単一ヘッダなので、`include/njson.hpp` をコピーし、`-std=c++26 -freflection` を付けてコンパイルする方法でも使えます。
 
 ## ライセンス
 
