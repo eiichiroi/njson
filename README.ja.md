@@ -156,6 +156,23 @@ njson::schema_of<ReadFileArgs>().dump();
 }
 ```
 
+### 実用例: LLM のエージェントループ
+
+[`examples/chat_completion.cpp`](examples/chat_completion.cpp) は、ここまでの機能を Chat Completions API(OpenAI 形式)と組み合わせた例です。用意した応答を使うので、ネットワークなしで動きます。
+
+- `schema_of` でツールを説明し、`to_json` でリクエストを組み立てる
+- チェーンアクセスで API のエラーを確認してから、`from_json` で応答を読む
+- 文字列の中に JSON として入っているツールの引数を、`parse_as` で読む
+- 引数の誤りは文字列でモデルに返し、やり直せるようにする
+
+ストリーミングの応答なら、たいていはチェーンアクセスだけで足ります。
+
+```cpp
+// One "data:" line of a streamed response. Chunks without text give an empty string.
+const njson::Json chunk = njson::parse(R"({"choices": [{"delta": {"content": "Hel"}}]})").value_or(nullptr);
+std::print("{}", chunk["choices"][0]["delta"]["content"].as_string());    // Hel
+```
+
 ### 制限
 
 - 解析できる入れ子は 64 段までです。`dump()` に制限はありません。

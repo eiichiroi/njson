@@ -162,6 +162,24 @@ The result, formatted here for reading:
 }
 ```
 
+### Example: an LLM agent loop
+
+[`examples/chat_completion.cpp`](examples/chat_completion.cpp) puts these together with a chat completions API (the OpenAI
+format). It runs without a network, on canned responses.
+
+- Describe tools with `schema_of`, and build the request with `to_json`
+- Check for an API error with chained access, then read the response with `from_json`
+- Read the tool arguments, which are JSON text inside a string, with `parse_as`
+- Send errors in the arguments back to the model as text, so that it can try again
+
+For streamed responses, chained access is usually enough:
+
+```cpp
+// One "data:" line of a streamed response. Chunks without text give an empty string.
+const njson::Json chunk = njson::parse(R"({"choices": [{"delta": {"content": "Hel"}}]})").value_or(nullptr);
+std::print("{}", chunk["choices"][0]["delta"]["content"].as_string());    // Hel
+```
+
 ### Limitations
 
 - Nesting is limited to 64 levels when parsing. `dump()` has no limit.
