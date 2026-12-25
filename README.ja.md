@@ -18,7 +18,7 @@
 | 動的型(DOM) | `JsonObject`(vector ベースで順序を維持)と、安全なチェーンアクセス |
 | 静的型(構造体) | C++26 リフレクションで `to_json` / `from_json` / `schema_of` を自動生成 |
 
-ほかの形式(CBOR、YAML など)、JSON Pointer、JSON Patch、JMESPath には、あえて対応していません。
+ほかの形式(CBOR、YAML など)、JSON Pointer、JSON Patch、JMESPath には、あえて対応していません。それぞれの理由は[設計の判断(英語)](docs/design.md)にまとめています。
 
 ## 使い方
 
