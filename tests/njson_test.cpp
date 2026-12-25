@@ -210,8 +210,9 @@ TEST(Parse, Utf8) {
 TEST(Parse, Numbers) {
   for (auto ok : {"0", "-0", "10", "-1", "0.5", "1.25e3", "1E+2", "1e-2", "0e0"}) EXPECT_TRUE(accepts(ok)) << ok;
   for (auto ng : {"01", "-01", "+1", ".5", "1.", "-", "1e", "1e+", "0x10", "1_000", "NaN", "Infinity", "-Infinity",
-                  "1.e2", "--1", "1 2"})
+                  "1.e2", "--1", "1 2"}) {
     EXPECT_TRUE(rejects(ng)) << ng;
+  }
   EXPECT_EQ(roundtrip("9223372036854775807"), "9223372036854775807");
   EXPECT_EQ(roundtrip("-9223372036854775808"), "-9223372036854775808");
   EXPECT_EQ(roundtrip("18446744073709551615"), "18446744073709551615");
@@ -230,8 +231,9 @@ TEST(Parse, Grammar) {
   EXPECT_TRUE(accepts(" \t\r\n[ 1 , { \"a\" : [ ] } , { } ] \n"));
   for (auto ng : {"",    " ",       "[1,]",     "[,1]",       "[1 2]",   "[",       "[1",
                   "{",   "{\"a\"}", "{\"a\":}", "{\"a\":1,}", "{a:1}",   "{'a':1}", "{\"a\":1 \"b\":2}",
-                  "tru", "nulll",   "True",     "[1]]",       "// c\n1", "\f1",     "\u00a01"})
+                  "tru", "nulll",   "True",     "[1]]",       "// c\n1", "\f1",     "\u00a01"}) {
     EXPECT_TRUE(rejects(ng)) << ng;
+  }
   EXPECT_TRUE(rejects(std::string_view("1\0", 2)));
 
   auto arrays = [](int n) { return std::string(n, '[') + std::string(n, ']'); };
