@@ -2,7 +2,7 @@
 
 [English](README.md) | 日本語
 
-C++26 の静的リフレクションを使った、単一ヘッダの小さな JSON ライブラリです。
+次の C++ のための、ごく小さな(nano)JSON ライブラリです。C++26 の静的リフレクションを使い、ヘッダ 1 つで動きます。
 
 普通の構造体を、マクロも登録もなしで JSON と相互に変換できます。同じ構造体から、LLM の Tool Calling 用の JSON Schema も作れます。それ以外は最小限に抑え、ヘッダを上から下まで読めるようにしています。
 
@@ -240,3 +240,7 @@ cmake --install build --prefix ~/.local  # then pass -DCMAKE_PREFIX_PATH=$HOME/.
 ## ライセンス
 
 MIT です。[LICENSE](LICENSE) を参照してください。
+
+---
+
+*n は next の n、そして nano の n です。*

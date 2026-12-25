@@ -2,7 +2,7 @@
 
 English | [日本語](README.ja.md)
 
-A small single-header JSON library built on C++26 static reflection.
+A nano-sized JSON library for the next C++, in a single header built on C++26 static reflection.
 
 Plain structs convert to and from JSON without macros or registration, and the same struct gives you the JSON Schema for
 LLM tool calling. Everything else is kept to a minimum, so that the header can be read from top to bottom.
@@ -250,3 +250,7 @@ The library is a single header, so copying `include/njson.hpp` and compiling wit
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+---
+
+*The n is for next, and for nano.*
